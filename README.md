@@ -1,0 +1,63 @@
+# BambuMonitor
+
+Touch monitor and controller for a Bambu Lab **P1S**, running on a **Guition JC8048W550C**
+(ESP32-S3, 16 MB flash, 8 MB PSRAM, 5" 800x480 IPS, GT911 capacitive touch).
+Inspired by XTouch and Panda Touch. It talks to the printer over the LAN only (no cloud).
+
+## Features
+- **Home**: 3D preview of the G-code being printed (layers done in filament colour, current layer highlighted,
+  the rest as an outline), job name, progress, layer, time remaining and finish time,
+  nozzle/bed temperatures, part fan and speed, light, pause/resume and stop (both ask first).
+  The preview downloads the job's `.3mf` from the printer's SD card over FTPS (port 990, same access code).
+- **Camera**: live chamber camera (tap for full screen). It only streams while this tab is open.
+- **Control**: nozzle and bed targets (±5, Off, PLA/PETG/ABS/Cool presets), part/aux/chamber fan sliders,
+  chamber light, speed profile (Silent/Standard/Sport/Ludicrous), XY/Z jog (1/10/50 mm), home, extrude/retract.
+  Motion is locked while printing.
+- **Filament**: AMS units and external spool with colour, type, brand and remaining %, the loaded slot marked,
+  **Load / Unload** (heats to the filament's temperature, asks first), AMS **Retry**, change progress.
+- **Settings**: connection info, brightness, camera on/off, refresh status, restart, HMS error codes.
+- Follows the printer automatically if its IP changes (SSDP discovery on UDP 2021).
+
+## Setup
+On first boot the firmware takes its settings from, in this order:
+1. Settings saved on the device (NVS).
+2. The SD card: `/bambumon.json`, or a `config.json` / `printer.json` with the same fields.
+   Example `/bambumon.json`:
+   ```json
+   { "ssid": "MyWifi", "pwd": "secret", "ip": "192.168.1.50",
+     "serial": "01P00A000000000", "accessCode": "12345678" }
+   ```
+3. A web page. Without WiFi settings it opens the access point **BambuMonitor-Setup**; go to http://192.168.4.1.
+   Once it's on your WiFi, the same page is at `http://<device-ip>/` (shown on the Settings tab).
+
+The printer must have **LAN mode / LAN access code** available (printer screen: Settings > Network).
+The live view uses the P1S camera stream (TLS on port 6000). It may refuse a connection while Bambu Studio
+or another client is already viewing the camera.
+
+## Build and flash
+```
+set PYTHONIOENCODING=utf-8
+pio run -t upload --upload-port COM8
+pio device monitor -p COM8
+```
+(`PYTHONIOENCODING` keeps esptool's progress output from hanging the upload on a Windows console.)
+
+## Over-the-air (OTA) updates
+After one USB flash of a build with OTA support, updates can go over WiFi. The default password is
+`bambumon`; change it on the settings page (the "Update password" field).
+
+- **From PlatformIO:** `pio run -e ota -t upload`. It uploads to `bambumonitor.local`; add
+  `--upload-port <ip>` if mDNS doesn't resolve. If you change the password, also change `--auth=` in
+  `platformio.ini`.
+- **From a browser:** open `http://<device-ip>/update` (user `admin`), choose
+  `.pio/build/jc8048w550/firmware.bin` and press Upload.
+
+The screen shows a progress bar during the update, and the camera pauses. The new firmware goes into the
+second app slot and is checked before the device restarts into it. If the upload fails, the device keeps
+running the current firmware. The settings page (`http://<device-ip>/`) uses the same login, except in
+first-time setup mode.
+
+## Versioning
+Releases follow semantic versioning. The version is `FW_VERSION` in `include/version.h`; it is shown on the
+Settings tab, on the web setup page and in the boot log. Changes are listed in `CHANGELOG.md`, and each
+release is a git tag `vX.Y.Z` with the built firmware attached to the GitHub release.
