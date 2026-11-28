@@ -3,6 +3,11 @@
 Versions follow [semantic versioning](https://semver.org). The firmware version is set in
 `include/version.h` and shown on the Settings tab, the web setup page and the boot log.
 
+## [1.2.0] - 2026-11-28
+- Shaded G-code preview: walls are lit by how they face a light from the front left, a depth buffer hides
+  the far side, and surfaces further back and lower down are slightly darker. The not-yet-printed part is
+  shaded grey, printed layers use the shaded filament colour, the current layer a light tint of it.
+
 ## [1.1.1] - 2026-11-28
 - Fix: G-code preview always failed with "no G-code inside <job>.gcode.3mf". The printer's FTP server
   does not support REST (resume at offset), which reading the .3mf's zip directory relied on. The preview

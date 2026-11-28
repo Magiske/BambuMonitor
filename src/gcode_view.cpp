@@ -555,15 +555,27 @@ static bool zip_find_gcode(Ftps &f, const String &path, uint32_t size, const Str
 static const float AZ = 30.0f * (float)M_PI / 180.0f;   // view rotation around Z
 static const float EL = 15.0f * (float)M_PI / 180.0f;   // camera elevation: low, a side view
 
+// After projection a record holds screen pixels: y as is, x in bits 0-10 and, in bits 11-14,
+// the light level (0-15) of the segment that ends at this point. The level comes from the
+// segment's direction against a light from the front left (walls facing it are bright),
+// scaled down a little towards the bottom of the model. A depth buffer hides the far side.
+#define REC_X(r) ((r).x & 0x7FF)
+#define REC_SHADE(r) (((r).x >> 11) & 0xF)
+static const float AMBIENT = 0.28f;
+static float s_sc, s_oy, s_tmin, s_tscale;   // screen scale/offset and depth -> 0..254 mapping
+static uint8_t *s_zbuf = nullptr;            // PV_W x PV_H depth, 255 = empty
+
 static void project() {
   float ca = cosf(AZ), sa = sinf(AZ), ce = cosf(EL), se = sinf(EL);
   float x0 = s_bx0 * 0.01f, x1 = s_bx1 * 0.01f, y0 = s_by0 * 0.01f, y1 = s_by1 * 0.01f;
-  float umin = 1e9f, umax = -1e9f, vmin = 1e9f, vmax = -1e9f;
+  float umin = 1e9f, umax = -1e9f, vmin = 1e9f, vmax = -1e9f, tmin = 1e9f, tmax = -1e9f;
   for (int i = 0; i < 8; i++) {
     float x = (i & 1) ? x1 : x0, y = (i & 2) ? y1 : y0, z = (i & 4) ? s_z1 : s_z0;
-    float u = x * ca - y * sa, v = z * ce + (x * sa + y * ca) * se;
+    float d = x * sa + y * ca;
+    float u = x * ca - y * sa, v = z * ce + d * se, t = d * ce - z * se;
     umin = min(umin, u); umax = max(umax, u);
     vmin = min(vmin, v); vmax = max(vmax, v);
+    tmin = min(tmin, t); tmax = max(tmax, t);
   }
   const float M = 14;
   float aw = PV_W - 2 * M, ah = PV_H - OVERLAY_H - 2 * M;
@@ -571,16 +583,41 @@ static void project() {
   sc = min(sc, 14.0f);   // tiny parts: don't blow up past 14 px/mm
   float ox = PV_W / 2 - sc * (umin + umax) / 2;
   float oy = M + (ah - sc * (vmax - vmin)) / 2 + sc * vmax;   // sy = oy - sc * v
+  s_sc = sc;
+  s_oy = oy;
+  s_tmin = tmin;
+  s_tscale = 254.0f / max(tmax - tmin, 0.01f);
+  // light from the front left, in the (u, d) plane: d < 0 is towards the viewer
+  const float LU = -0.51f, LD = -0.86f;
+  float zr = max(s_z1 - s_z0, 0.01f);
   for (int L = 1; L <= s_max_layer; L++) {
     uint32_t a = s_layer_start[L], b = L < s_max_layer ? s_layer_start[L + 1] : s_rec_n;
-    float zc = s_layer_z[L] * ce;
+    float z = s_layer_z[L], zc = z * ce;
+    float hgt = 0.8f + 0.2f * (z - s_z0) / zr;
+    bool pen = false;
+    float pu = 0, pd = 0;
     for (uint32_t i = a; i < b; i++) {
       Rec &r = s_rec[i];
-      if (r.x == REC_MARK) continue;
+      if (r.x == REC_MARK) {
+        if (!(r.y & MARK_TOOL)) pen = false;
+        continue;
+      }
       float x = r.x * 0.01f, y = r.y * 0.01f;
-      float u = x * ca - y * sa, v = zc + (x * sa + y * ca) * se;
-      r.x = (int16_t)lroundf(ox + sc * u);
-      r.y = (int16_t)lroundf(oy - sc * v);
+      float u = x * ca - y * sa, d = x * sa + y * ca;
+      int shade = 15;
+      if (pen) {
+        float du = u - pu, dd = d - pd, l = sqrtf(du * du + dd * dd);
+        if (l > 1e-4f) {
+          float lam = fabsf((dd * LU - du * LD) / l);   // |normal . light|, normal = (dd, -du)
+          shade = (int)lroundf((AMBIENT + (1 - AMBIENT) * lam) * hgt * 15);
+        }
+      }
+      pu = u;
+      pd = d;
+      pen = true;
+      int sx = constrain((int)lroundf(ox + sc * u), 0, 0x7FF);
+      r.x = (int16_t)((constrain(shade, 0, 15) << 11) | sx);
+      r.y = (int16_t)lroundf(oy - sc * (zc + d * se));
     }
   }
 }
@@ -599,41 +636,64 @@ static uint32_t mix_rgb(uint32_t a, uint32_t b, float t) {
   return (r << 16) | (g << 8) | bb;
 }
 
-#define SHADES 8
-static uint16_t s_lut[MAX_TOOLS][SHADES], s_hi[MAX_TOOLS];
-static const uint16_t BG565 = 0x0882;      // ~#0E1115
-static const uint16_t GHOST565 = 0x2988;   // ~#2C3340
+#define SHADES 16
+static uint16_t s_lut[MAX_TOOLS][SHADES], s_hi[MAX_TOOLS][SHADES], s_ghost[SHADES];
+static const uint16_t BG565 = 0x0882;        // ~#0E1115
+static const uint32_t GHOST_RGB = 0x8C96AA;  // not printed yet: cool grey
 
 static void build_lut() {
+  for (int s = 0; s < SHADES; s++) s_ghost[s] = rgb565(scale_rgb(GHOST_RGB, 0.12f + 0.88f * s / (SHADES - 1)));
   for (int t = 0; t < MAX_TOOLS; t++) {
     uint32_t c = s_tool_rgb[t];
     int lum = (((c >> 16) & 255) * 3 + ((c >> 8) & 255) * 6 + (c & 255)) / 10;
     if (lum < 90) c = mix_rgb(c, 0x9AA3AD, (90 - lum) / 90.0f);   // keep black/dark filament visible
-    for (int s = 0; s < SHADES; s++) s_lut[t][s] = rgb565(scale_rgb(c, 0.5f + 0.5f * s / (SHADES - 1)));
-    s_hi[t] = rgb565(mix_rgb(c, 0xFFFFFF, 0.55f));
+    uint32_t hi = mix_rgb(c, 0xFFFFFF, 0.6f);
+    for (int s = 0; s < SHADES; s++) {
+      float f = 0.15f + 0.95f * s / (SHADES - 1);
+      s_lut[t][s] = rgb565(scale_rgb(c, f));
+      s_hi[t][s] = rgb565(scale_rgb(hi, 0.55f + 0.5f * s / (SHADES - 1)));
+    }
   }
 }
 
-static inline void plot(uint16_t *b, int x, int y, uint16_t c) {
-  if ((unsigned)x < PV_W && (unsigned)y < PV_H) b[y * PV_W + x] = c;
+// depth (0 near .. 254 far) of a projected point on layer z
+static inline int depth_q(int sy, float z, float ce, float se) {
+  float v = (s_oy - sy) / s_sc;
+  float d = (v - z * ce) / se;
+  int q = (int)((d * ce - z * se - s_tmin) * s_tscale);
+  return constrain(q, 0, 254);
 }
 
-static void line(uint16_t *b, int x0, int y0, int x1, int y1, uint16_t c, bool thick) {
+// Bresenham with depth test; two pixels tall so layers close up. Farther pixels get darker.
+static void line_z(uint16_t *b, int x0, int y0, int q0, int x1, int y1, int q1, const uint16_t *lut, int shade) {
   int dx = abs(x1 - x0), sx = x0 < x1 ? 1 : -1, dy = -abs(y1 - y0), sy = y0 < y1 ? 1 : -1, err = dx + dy;
+  int n = max(dx, -dy), i = 0;
   for (;;) {
-    plot(b, x0, y0, c);
-    if (thick) plot(b, x0, y0 + 1, c);
+    int q = n ? q0 + (q1 - q0) * i / n : q0;
+    int s = shade - (shade * q * 5) / (254 * 16);   // up to ~30% darker at the back
+    uint16_t c = lut[s < 0 ? 0 : s];
+    for (int k = 0; k < 2; k++) {
+      int yy = y0 + k;
+      if ((unsigned)x0 < PV_W && (unsigned)yy < PV_H) {
+        uint8_t &zb = s_zbuf[yy * PV_W + x0];
+        if (q <= zb) { zb = (uint8_t)q; b[yy * PV_W + x0] = c; }
+      }
+    }
     if (x0 == x1 && y0 == y1) break;
     int e2 = 2 * err;
     if (e2 >= dy) { err += dy; x0 += sx; }
     if (e2 <= dx) { err += dx; y0 += sy; }
+    i++;
   }
 }
 
 enum { M_GHOST, M_DONE, M_CURRENT };
-static void draw_range(uint16_t *b, uint32_t from, uint32_t to, int tool, int mode) {
+static void draw_layer(uint16_t *b, int L, int mode) {
+  float ce = cosf(EL), se = sinf(EL), z = s_layer_z[L];
+  uint32_t from = s_layer_start[L], to = L < s_max_layer ? s_layer_start[L + 1] : s_rec_n;
+  int tool = s_layer_tool[L];
   bool pen = false;
-  int lx = 0, ly = 0;
+  int lx = 0, ly = 0, lq = 0;
   for (uint32_t i = from; i < to; i++) {
     Rec r = s_rec[i];
     if (r.x == REC_MARK) {
@@ -641,30 +701,24 @@ static void draw_range(uint16_t *b, uint32_t from, uint32_t to, int tool, int mo
       else pen = false;
       continue;
     }
+    int x = REC_X(r), q = depth_q(r.y, z, ce, se);
     if (pen) {
-      uint16_t c;
-      if (mode == M_GHOST) c = GHOST565;
-      else if (mode == M_CURRENT) c = s_hi[tool];
-      else {
-        int ax = abs(r.x - lx), ay = abs(r.y - ly);
-        c = s_lut[tool][ax + ay ? ax * (SHADES - 1) / (ax + ay) : SHADES - 1];   // horizontal strokes lit, steep ones darker
-      }
-      line(b, lx, ly, r.x, r.y, c, mode != M_GHOST);
+      const uint16_t *lut = mode == M_GHOST ? s_ghost : mode == M_CURRENT ? s_hi[tool] : s_lut[tool];
+      line_z(b, lx, ly, lq, x, r.y, q, lut, REC_SHADE(r));
     }
-    lx = r.x;
+    lx = x;
     ly = r.y;
+    lq = q;
     pen = true;
   }
 }
 
 static void render(uint16_t *b, int layer, bool finished) {
   for (int i = 0; i < PV_W * PV_H; i++) b[i] = BG565;
-  draw_range(b, 0, s_rec_n, 0, M_GHOST);
+  memset(s_zbuf, 255, PV_W * PV_H);
   int upto = finished ? s_max_layer : min(layer, s_max_layer);
-  for (int L = 1; L <= upto; L++) {
-    uint32_t a = s_layer_start[L], e = L < s_max_layer ? s_layer_start[L + 1] : s_rec_n;
-    draw_range(b, a, e, s_layer_tool[L], (!finished && L == layer) ? M_CURRENT : M_DONE);
-  }
+  for (int L = 1; L <= s_max_layer; L++)
+    draw_layer(b, L, L > upto ? M_GHOST : (!finished && L == layer) ? M_CURRENT : M_DONE);
 }
 
 // ---------------------------------------------------------------- job loading
@@ -820,6 +874,7 @@ static void view_task(void *) {
 
 void gcode_view_begin() {
   for (int i = 0; i < 2; i++) s_pv[i] = (uint16_t *)heap_caps_malloc(PV_W * PV_H * 2, MALLOC_CAP_SPIRAM);
+  s_zbuf = (uint8_t *)heap_caps_malloc(PV_W * PV_H, MALLOC_CAP_SPIRAM);
   s_layer_start = (uint32_t *)heap_caps_calloc(MAX_LAYERS + 1, sizeof(uint32_t), MALLOC_CAP_SPIRAM);
   s_layer_z = (float *)heap_caps_calloc(MAX_LAYERS + 1, sizeof(float), MALLOC_CAP_SPIRAM);
   s_layer_tool = (uint8_t *)heap_caps_calloc(MAX_LAYERS + 1, 1, MALLOC_CAP_SPIRAM);
@@ -829,7 +884,7 @@ void gcode_view_begin() {
   s_rec = (Rec *)heap_caps_malloc(want, MALLOC_CAP_SPIRAM);
   s_rec_cap = s_rec ? want / sizeof(Rec) : 0;
   Serial.printf("[gcode] toolpath buffer %u records\n", (unsigned)s_rec_cap);
-  if (!s_pv[0] || !s_pv[1] || !s_rec || !s_layer_start || !s_layer_z || !s_layer_tool) {
+  if (!s_pv[0] || !s_pv[1] || !s_zbuf || !s_rec || !s_layer_start || !s_layer_z || !s_layer_tool) {
     set_status(true, "Preview: out of memory");
     return;
   }
