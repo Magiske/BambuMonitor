@@ -15,6 +15,9 @@ void lvgl_unlock() { xSemaphoreGiveRecursive(s_lvgl_mutex); }
 
 // ---------------------------------------------------------------- display
 static SemaphoreHandle_t s_fb_done = nullptr;   // given each time the panel has finished reading a frame buffer
+static const uint16_t *s_front = nullptr;        // buffer last handed to the panel
+
+const uint16_t *board_front_buffer() { return s_front; }
 
 static bool IRAM_ATTR on_fb_complete(esp_lcd_panel_handle_t, const esp_lcd_rgb_panel_event_data_t *, void *) {
   BaseType_t woken = pdFALSE;
@@ -69,6 +72,7 @@ static void flush_cb(lv_display_t *disp, const lv_area_t *, uint8_t *px) {
   if (lv_display_flush_is_last(disp)) {
     xSemaphoreTake(s_fb_done, 0);   // drop a stale event
     esp_lcd_panel_draw_bitmap(s_panel, 0, 0, LCD_W, LCD_H, px);   // px is a panel frame buffer: just a switch
+    s_front = (const uint16_t *)px;
     xSemaphoreTake(s_fb_done, pdMS_TO_TICKS(80));                  // old buffer released after this scan-out
   }
   lv_display_flush_ready(disp);

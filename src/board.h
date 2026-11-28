@@ -17,3 +17,5 @@ void board_init();                 // display, touch, backlight, LVGL
 void board_set_brightness(uint8_t pct);
 void lvgl_lock();
 void lvgl_unlock();
+// Frame buffer currently on screen (RGB565, LCD_W x LCD_H). Stable while the LVGL lock is held.
+const uint16_t *board_front_buffer();

@@ -12,6 +12,8 @@
 #include "ota.h"
 #include "printer.h"
 #include "camera.h"
+#include "ui.h"
+#include <lvgl.h>
 #include <esp_heap_caps.h>
 extern TaskHandle_t s_cam_task, s_mqtt_task;
 
@@ -29,7 +31,9 @@ void config_save() {
   p.putString("serial", g_cfg.printer_serial);
   p.putString("code", g_cfg.access_code);
   p.putString("name", g_cfg.printer_name);
-  p.putString("tz", g_cfg.tz);
+  p.remove("tz");   // old POSIX string (before 1.1.0)
+  p.putShort("tzoff", g_cfg.tz_offset_min);
+  p.putUChar("tzdst", g_cfg.tz_dst);
   p.putUChar("bright", g_cfg.brightness);
   p.putBool("cam", g_cfg.camera_enabled);
   p.putString("otapass", g_cfg.ota_pass);
@@ -117,15 +121,89 @@ void config_load() {
   g_cfg.printer_serial = p.getString("serial", "");
   g_cfg.access_code = p.getString("code", "");
   g_cfg.printer_name = p.getString("name", "P1S");
-  g_cfg.tz = p.getString("tz", g_cfg.tz);
+  g_cfg.tz_offset_min = p.getShort("tzoff", 60);
+  g_cfg.tz_dst = p.getUChar("tzdst", TZ_DST_EU);
+  if (g_cfg.tz_offset_min < -720 || g_cfg.tz_offset_min > 840) g_cfg.tz_offset_min = 0;
+  if (g_cfg.tz_dst > TZ_DST_US) g_cfg.tz_dst = TZ_DST_NONE;
   g_cfg.brightness = p.getUChar("bright", 100);
   g_cfg.camera_enabled = p.getBool("cam", true);
   g_cfg.ota_pass = p.getString("otapass", "bambumon");
+  bool skip_sd = p.getBool("nosd", false);   // set by a factory reset: start clean once
   p.end();
-  if (!g_cfg.wifi_ok() || !g_cfg.printer_ok()) import_from_sd();
-  Serial.printf("[cfg] wifi='%s' printer=%s serial=%s code=%s\n", g_cfg.wifi_ssid.c_str(),
-                g_cfg.printer_ip.c_str(), g_cfg.printer_serial.c_str(),
+  if (skip_sd) {
+    p.begin("bambumon", false);
+    p.remove("nosd");
+    p.end();
+    Serial.println("[cfg] factory reset: SD import skipped this boot");
+  } else if (!g_cfg.wifi_ok() || !g_cfg.printer_ok()) {
+    import_from_sd();
+  }
+  Serial.printf("[cfg] wifi='%s' printer=%s serial=%s tz=%s code=%s\n", g_cfg.wifi_ssid.c_str(),
+                g_cfg.printer_ip.c_str(), g_cfg.printer_serial.length() ? g_cfg.printer_serial.c_str() : "(from printer)",
+                g_cfg.tz_posix().c_str(),
                 g_cfg.access_code.isEmpty() ? "(none)" : "(set)");
+}
+
+// ---------------------------------------------------------------- time zone
+String tz_label(int m) {
+  if (m == 0) return "UTC";
+  String s = m > 0 ? "UTC+" : "UTC-";
+  int a = abs(m);
+  s += String(a / 60);
+  if (a % 60) { char b[4]; snprintf(b, sizeof(b), ":%02d", a % 60); s += b; }
+  return s;
+}
+
+// POSIX offsets are west-positive: UTC+1 is "<+01>-1".
+static String posix_off(int m) {
+  int a = abs(m);
+  String s = m > 0 ? "-" : "";
+  s += String(a / 60);
+  if (a % 60) { char b[4]; snprintf(b, sizeof(b), ":%02d", a % 60); s += b; }
+  return s;
+}
+
+static String posix_name(int m) {
+  char b[12];
+  int a = abs(m);
+  if (a % 60) snprintf(b, sizeof(b), "<%c%02d%02d>", m < 0 ? '-' : '+', a / 60, a % 60);
+  else snprintf(b, sizeof(b), "<%c%02d>", m < 0 ? '-' : '+', a / 60);
+  return b;
+}
+
+String AppConfig::tz_posix() const {
+  int m = tz_offset_min;
+  String s = posix_name(m) + posix_off(m);
+  if (tz_dst == TZ_DST_NONE) return s;
+  s += posix_name(m + 60);   // DST is one hour ahead; its offset is implied
+  if (tz_dst == TZ_DST_US) return s + ",M3.2.0,M11.1.0";   // 2nd Sunday March - 1st Sunday Nov, 02:00 local
+  // EU: last Sunday March - last Sunday October, both at 01:00 UTC
+  int start_h = max(0, 60 + m), end_h = max(0, 120 + m);   // local minutes
+  auto hm = [](int v) { String r = String(v / 60); if (v % 60) { char b[4]; snprintf(b, sizeof(b), ":%02d", abs(v % 60)); r += b; } return r; };
+  return s + ",M3.5.0/" + hm(start_h) + ",M10.5.0/" + hm(end_h);
+}
+
+static bool check_auth();
+
+void config_factory_reset() {
+  Serial.println("[cfg] factory reset");
+  Preferences p;
+  p.begin("bambumon", false);
+  p.clear();
+  p.putBool("nosd", true);
+  p.end();
+  WiFi.disconnect(true, true);   // also drop the credentials the WiFi driver keeps in its own NVS
+  delay(300);
+  ESP.restart();
+}
+
+static void handle_factory_reset() {
+  if (!g_ap_mode && !check_auth()) return;
+  s_web.send(200, "text/html", "<html><body style='font-family:sans-serif;background:#101418;color:#e8e8e8'>"
+                               "<h2>All settings erased. Restarting into setup&hellip;</h2>"
+                               "<p>Connect to the WiFi network <b>BambuMonitor-Setup</b> and open http://192.168.4.1</p></body></html>");
+  delay(800);
+  config_factory_reset();
 }
 
 // ---------------------------------------------------------------- web config
@@ -156,10 +234,23 @@ static void handle_root() {
   field("WiFi SSID", "ssid", g_cfg.wifi_ssid);
   field("WiFi password", "pass", "", "password", "Leave empty to keep the current password");
   field("Printer IP address", "ip", g_cfg.printer_ip, "text", "Printer screen: Settings &rarr; Network");
-  field("Printer serial number", "serial", g_cfg.printer_serial);
   field("LAN access code", "code", g_cfg.access_code, "text", "Printer screen: Settings &rarr; LAN only / Access code");
   field("Printer name", "name", g_cfg.printer_name);
-  field("Time zone (POSIX)", "tz", g_cfg.tz);
+  static const char *SEL = " style='width:100%;padding:8px;margin:4px 0 12px;background:#1c2228;color:#fff;border:1px solid #333;border-radius:6px'>";
+  static const int16_t OFFS[] = {-720, -660, -600, -570, -540, -480, -420, -360, -300, -240, -210, -180, -120, -60, 0,
+                                 60, 120, 180, 210, 240, 270, 300, 330, 345, 360, 390, 420, 480, 525, 540, 570, 600,
+                                 630, 660, 720, 765, 780, 840};
+  h += "<label>Time zone</label><select name=tzoff"; h += SEL;
+  for (int16_t o : OFFS) {
+    h += "<option value="; h += String(o); if (o == g_cfg.tz_offset_min) h += " selected"; h += ">"; h += tz_label(o); h += "</option>";
+  }
+  h += "</select><label>Daylight saving time</label><select name=tzdst"; h += SEL;
+  const char *dst[] = {"None", "Europe (last Sun Mar - last Sun Oct)", "North America (2nd Sun Mar - 1st Sun Nov)"};
+  for (int i = 0; i < 3; i++) {
+    h += "<option value="; h += String(i); if (i == g_cfg.tz_dst) h += " selected"; h += ">"; h += dst[i]; h += "</option>";
+  }
+  h += "</select>";
+  if (g_cfg.printer_serial.length()) { h += "<small>Printer serial (read from the printer): "; h += html_escape(g_cfg.printer_serial); h += "</small><br><br>"; }
   field("Update password", "otapass", "", "password", "For firmware updates (user: admin). Leave empty to keep the current one");
   h += "<label>Live camera</label><select name=cam style='width:100%;padding:8px;margin:4px 0 16px;background:#1c2228;"
        "color:#fff;border:1px solid #333;border-radius:6px'><option value=1";
@@ -168,7 +259,9 @@ static void handle_root() {
   h += g_cfg.camera_enabled ? "" : " selected";
   h += ">Off</option></select>";
   h += F("<button type=submit>Save &amp; restart</button></form><br><a href=/update style='color:#00ae42'>Firmware update &rarr;</a>"
-         " &nbsp; <a href=/status style='color:#00ae42'>Printer status &rarr;</a></body></html>");
+         " &nbsp; <a href=/status style='color:#00ae42'>Printer status &rarr;</a>"
+         "<br><br><form method=post action=/reset onsubmit=\"return confirm('Erase ALL settings (WiFi, printer, passwords) and restart into setup?')\">"
+         "<button type=submit style='background:#c0392b'>Factory reset</button></form></body></html>");
   s_web.send(200, "text/html", h);
 }
 
@@ -176,11 +269,17 @@ static void handle_save() {
   if (!g_ap_mode && !check_auth()) return;
   if (s_web.hasArg("ssid")) g_cfg.wifi_ssid = s_web.arg("ssid");
   if (s_web.arg("pass").length()) g_cfg.wifi_pass = s_web.arg("pass");
-  if (s_web.hasArg("ip")) g_cfg.printer_ip = s_web.arg("ip");
-  if (s_web.hasArg("serial")) g_cfg.printer_serial = s_web.arg("serial");
+  if (s_web.hasArg("ip")) {
+    String ip = s_web.arg("ip");
+    ip.trim();
+    if (ip != g_cfg.printer_ip) g_cfg.printer_serial = "";   // maybe another printer: read its serial again
+    g_cfg.printer_ip = ip;
+  }
+  if (s_web.hasArg("serial")) g_cfg.printer_serial = s_web.arg("serial");   // still accepted, not shown
   if (s_web.hasArg("code")) g_cfg.access_code = s_web.arg("code");
   if (s_web.arg("name").length()) g_cfg.printer_name = s_web.arg("name");
-  if (s_web.arg("tz").length()) g_cfg.tz = s_web.arg("tz");
+  if (s_web.hasArg("tzoff")) g_cfg.tz_offset_min = constrain(s_web.arg("tzoff").toInt(), -720, 840);
+  if (s_web.hasArg("tzdst")) g_cfg.tz_dst = constrain(s_web.arg("tzdst").toInt(), 0, 2);
   if (s_web.arg("otapass").length()) g_cfg.ota_pass = s_web.arg("otapass");
   if (s_web.hasArg("cam")) g_cfg.camera_enabled = s_web.arg("cam") == "1";
   g_cfg.wifi_ssid.trim(); g_cfg.printer_ip.trim(); g_cfg.printer_serial.trim(); g_cfg.access_code.trim();
@@ -253,6 +352,58 @@ static void handle_update_done() {
   ESP.restart();
 }
 
+// ---------------------------------------------------------------- screenshot
+// GET /screenshot.bmp[?page=home|camera|control|filament|settings][&wait=ms]
+// Returns what is on the display as a 16-bit (RGB565) BMP.
+static void pump_ui(uint32_t ms) {   // keep LVGL rendering while this handler blocks the loop task
+  uint32_t t0 = millis();
+  while (millis() - t0 < ms) {
+    lvgl_lock();
+    lv_timer_handler();
+    lvgl_unlock();
+    delay(10);
+  }
+}
+
+static void handle_screenshot() {
+  if (!check_auth()) return;
+  if (s_web.hasArg("page")) {
+    lvgl_lock();
+    bool ok = ui_show_page_named(s_web.arg("page").c_str());
+    lvgl_unlock();
+    if (!ok) { s_web.send(400, "text/plain", "unknown page"); return; }
+    pump_ui(s_web.hasArg("wait") ? constrain(s_web.arg("wait").toInt(), 0, 10000) : 800);
+  } else {
+    pump_ui(100);
+  }
+  const size_t N = LCD_W * LCD_H * 2;
+  uint8_t *copy = (uint8_t *)heap_caps_malloc(N, MALLOC_CAP_SPIRAM);
+  if (!copy) { s_web.send(500, "text/plain", "out of memory"); return; }
+  lvgl_lock();
+  const uint16_t *fb = board_front_buffer();
+  if (fb) memcpy(copy, fb, N);
+  lvgl_unlock();
+  if (!fb) { free(copy); s_web.send(503, "text/plain", "no frame yet"); return; }
+
+  uint8_t h[66] = {0};
+  auto le32 = [&](int o, uint32_t v) { h[o] = v; h[o + 1] = v >> 8; h[o + 2] = v >> 16; h[o + 3] = v >> 24; };
+  h[0] = 'B'; h[1] = 'M';
+  le32(2, sizeof(h) + N);
+  le32(10, sizeof(h));
+  le32(14, 40);                         // BITMAPINFOHEADER
+  le32(18, LCD_W);
+  le32(22, (uint32_t)(-(int32_t)LCD_H)); // negative height = top-down rows
+  h[26] = 1; h[28] = 16;
+  le32(30, 3);                          // BI_BITFIELDS
+  le32(34, N);
+  le32(54, 0xF800); le32(58, 0x07E0); le32(62, 0x001F);   // RGB565 masks
+  s_web.setContentLength(sizeof(h) + N);
+  s_web.send(200, "image/bmp", "");
+  s_web.sendContent((const char *)h, sizeof(h));
+  for (size_t o = 0; o < N; o += 8192) s_web.sendContent((const char *)copy + o, min((size_t)8192, N - o));
+  free(copy);
+}
+
 // ---------------------------------------------------------------- status JSON
 static void handle_status() {
   if (!check_auth()) return;
@@ -320,8 +471,10 @@ void web_begin(bool ap_mode) {
   if (ap_mode) s_dns.start(53, "*", WiFi.softAPIP());
   s_web.on("/", HTTP_GET, handle_root);
   s_web.on("/save", HTTP_POST, handle_save);
+  s_web.on("/reset", HTTP_POST, handle_factory_reset);
   s_web.on("/update", HTTP_GET, handle_update_page);
   s_web.on("/status", HTTP_GET, handle_status);
+  s_web.on("/screenshot.bmp", HTTP_GET, handle_screenshot);
   s_web.on("/update", HTTP_POST, handle_update_done, handle_update_upload);
   s_web.onNotFound([]() {
     if (g_ap_mode) { s_web.sendHeader("Location", "http://192.168.4.1/"); s_web.send(302); }

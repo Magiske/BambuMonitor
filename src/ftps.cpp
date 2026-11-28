@@ -5,6 +5,7 @@
 #include <mbedtls/net_sockets.h>
 #include <mbedtls/error.h>
 #include <psa/crypto.h>
+#include <mbedtls/x509_crt.h>
 #include <esp_heap_caps.h>
 
 static const uint32_t SOCK_POLL_MS = 250;   // socket receive timeout; reads loop until their own deadline
@@ -248,4 +249,28 @@ static bool collect_cb(const uint8_t *d, size_t n, void *u) {
 bool Ftps::nlst(const String &dir, String &out) {
   out = "";
   return transfer("NLST " + dir, 0, collect_cb, &out);
+}
+
+String Ftps::peer_cn(const String &host, uint16_t port) {
+  Ftps f;
+  f.m_host = host;
+  int fd = tcp_connect(host, port, 5000);
+  if (fd < 0) return "";
+  Tls t;
+  String cn;
+  if (f.tls_open(t, fd, false, 10000)) {
+    const mbedtls_x509_crt *c = mbedtls_ssl_get_peer_cert(&t.ssl);
+    char b[256];
+    if (c && mbedtls_x509_dn_gets(b, sizeof(b), &c->subject) > 0) {
+      String dn(b);
+      int i = dn.indexOf("CN=");
+      if (i >= 0) {
+        int e = dn.indexOf(',', i);
+        cn = dn.substring(i + 3, e < 0 ? dn.length() : e);
+        cn.trim();
+      }
+    }
+  }
+  f.tls_close(t, true);
+  return cn;
 }

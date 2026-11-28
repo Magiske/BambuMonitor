@@ -4,6 +4,18 @@ Touch monitor and controller for a Bambu Lab **P1S**, running on a **Guition JC8
 (ESP32-S3, 16 MB flash, 8 MB PSRAM, 5" 800x480 IPS, GT911 capacitive touch).
 Inspired by XTouch and Panda Touch. It talks to the printer over the LAN only (no cloud).
 
+## Screenshots
+| Home | Camera |
+|---|---|
+| ![Home](docs/screenshots/home.png) | ![Camera](docs/screenshots/camera.png) |
+| **Control** | **Filament** |
+| ![Control](docs/screenshots/control.png) | ![Filament](docs/screenshots/filament.png) |
+| **Settings** | |
+| ![Settings](docs/screenshots/settings.png) | |
+
+Screenshots come straight from the device: `http://<device-ip>/screenshot.bmp?page=home` (pages: home, camera,
+control, filament, settings; same login as the settings page) returns what is on the display as a BMP.
+
 ## Features
 - **Home**: 3D preview of the G-code being printed (layers done in filament colour, current layer highlighted,
   the rest as an outline), job name, progress, layer, time remaining and finish time,
@@ -15,7 +27,7 @@ Inspired by XTouch and Panda Touch. It talks to the printer over the LAN only (n
   Motion is locked while printing.
 - **Filament**: AMS units and external spool with colour, type, brand and remaining %, the loaded slot marked,
   **Load / Unload** (heats to the filament's temperature, asks first), AMS **Retry**, change progress.
-- **Settings**: connection info, brightness, camera on/off, refresh status, restart, HMS error codes.
+- **Settings**: connection info, brightness, camera on/off, refresh status, restart, factory reset, HMS error codes.
 - Follows the printer automatically if its IP changes (SSDP discovery on UDP 2021).
 
 ## Setup
@@ -24,11 +36,18 @@ On first boot the firmware takes its settings from, in this order:
 2. The SD card: `/bambumon.json`, or a `config.json` / `printer.json` with the same fields.
    Example `/bambumon.json`:
    ```json
-   { "ssid": "MyWifi", "pwd": "secret", "ip": "192.168.1.50",
-     "serial": "01P00A000000000", "accessCode": "12345678" }
+   { "ssid": "MyWifi", "pwd": "secret", "ip": "192.168.1.50", "accessCode": "12345678" }
    ```
 3. A web page. Without WiFi settings it opens the access point **BambuMonitor-Setup**; go to http://192.168.4.1.
    Once it's on your WiFi, the same page is at `http://<device-ip>/` (shown on the Settings tab).
+
+Only the printer's IP address and LAN access code are needed. The serial number is read from the printer
+(its SSDP announcement, or the name in its TLS certificate) and saved. The time zone is a UTC offset
+(UTC-12 to UTC+14) plus an optional daylight saving rule (Europe or North America).
+
+**Factory reset** (Settings tab, or the button at the bottom of the web page) erases all saved settings and
+restarts into the **BambuMonitor-Setup** access point. On that first boot the SD card is not read, so a
+config file on the card is only imported again after a later restart.
 
 The printer must have **LAN mode / LAN access code** available (printer screen: Settings > Network).
 The live view uses the P1S camera stream (TLS on port 6000). It may refuse a connection while Bambu Studio

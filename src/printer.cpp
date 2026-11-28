@@ -5,6 +5,7 @@
 #include <NetworkClientSecure.h>
 #include <PubSubClient.h>
 #include <NetworkUdp.h>
+#include "ftps.h"
 #include <esp_heap_caps.h>
 #include <ArduinoJson.h>
 #include <freertos/FreeRTOS.h>
@@ -180,7 +181,9 @@ static void set_connected(bool c) {
 // Bambu printers broadcast SSDP NOTIFY packets on UDP 2021 with their IP
 // (Location:) and serial (USN:). Follow the printer if DHCP moves it.
 static String s_pending_ip;
-static String s_host;   // current printer IP, guarded by s_mutex
+static String s_host;            // current printer IP, guarded by s_mutex
+static String s_serial;          // printer serial ("" until known), guarded by s_mutex
+static String s_pending_serial;  // serial seen in an SSDP packet from our printer
 
 String printer_host() {
   ensure_init();
@@ -217,9 +220,12 @@ static void discovery_task(void *) {
     String usn = header_value(pkt, "USN:");
     String loc = header_value(pkt, "Location:");
     if (usn.isEmpty() || loc.isEmpty()) continue;
-    if (!usn.equalsIgnoreCase(g_cfg.printer_serial)) continue;
     xSemaphoreTake(s_mutex, portMAX_DELAY);
-    if (loc != s_host) s_pending_ip = loc;
+    if (s_serial.isEmpty()) {
+      if (loc == s_host) s_pending_serial = usn;   // our printer announcing itself: learn its serial
+    } else if (usn.equalsIgnoreCase(s_serial) && loc != s_host) {
+      s_pending_ip = loc;
+    }
     xSemaphoreGive(s_mutex);
   }
 }
@@ -232,18 +238,56 @@ static void apply_pending_ip() {
   if (ip.isEmpty()) return;
   IPAddress a;
   if (!a.fromString(ip)) return;
-  Serial.printf("[disc] printer %s found at %s, updating\n", g_cfg.printer_serial.c_str(), ip.c_str());
+  Serial.printf("[disc] printer found at %s, updating\n", ip.c_str());
   if (s_mqtt.connected()) s_mqtt.disconnect();
   s_mqtt.setServer(a, 8883);
   g_cfg.printer_ip = ip;
   config_save();
 }
 
+static bool plausible_serial(const String &s) {
+  if (s.length() < 8 || s.length() > 24) return false;
+  for (size_t i = 0; i < s.length(); i++) if (!isalnum((unsigned char)s[i])) return false;
+  return true;
+}
+
+static void set_serial(const String &sn, const char *how) {
+  xSemaphoreTake(s_mutex, portMAX_DELAY);
+  s_serial = sn;
+  s_pending_serial = "";
+  xSemaphoreGive(s_mutex);
+  s_report_topic = "device/" + sn + "/report";
+  s_request_topic = "device/" + sn + "/request";
+  Serial.printf("[mqtt] printer serial %s (%s)\n", sn.c_str(), how);
+  if (g_cfg.printer_serial != sn) {
+    g_cfg.printer_serial = sn;
+    config_save();
+  }
+}
+
+// The serial is needed for the MQTT topics. Learn it from the printer's SSDP announcement
+// or, failing that, from its TLS certificate (Bambu printers use the serial as the CN).
+static bool ensure_serial() {
+  xSemaphoreTake(s_mutex, portMAX_DELAY);
+  bool have = s_serial.length() > 0;
+  String pend = s_pending_serial;
+  xSemaphoreGive(s_mutex);
+  if (have) return true;
+  if (plausible_serial(pend)) { set_serial(pend, "SSDP"); return true; }
+  static uint32_t last_probe = 0;
+  if (last_probe && millis() - last_probe < 15000) return false;
+  last_probe = millis();
+  String cn = Ftps::peer_cn(printer_host(), 8883);
+  if (plausible_serial(cn)) { set_serial(cn, "certificate"); return true; }
+  Serial.printf("[mqtt] waiting for the printer serial (certificate CN '%s')\n", cn.c_str());
+  return false;
+}
+
 static void mqtt_task(void *) {
   uint32_t last_attempt = 0, last_pushall = 0;
   for (;;) {
     apply_pending_ip();
-    if (WiFi.status() != WL_CONNECTED || !g_cfg.printer_ok()) {
+    if (WiFi.status() != WL_CONNECTED || !g_cfg.printer_ok() || !ensure_serial()) {
       set_connected(false);
       vTaskDelay(pdMS_TO_TICKS(1000));
       continue;
@@ -288,8 +332,7 @@ static void mqtt_task(void *) {
 // ---------------------------------------------------------------- public
 void printer_begin() {
   ensure_init();
-  s_report_topic = "device/" + g_cfg.printer_serial + "/report";
-  s_request_topic = "device/" + g_cfg.printer_serial + "/request";
+  if (g_cfg.printer_serial.length()) set_serial(g_cfg.printer_serial, "saved");
   s_tls.setInsecure();   // printer uses a self-signed certificate
   s_host = g_cfg.printer_ip;
   IPAddress addr;

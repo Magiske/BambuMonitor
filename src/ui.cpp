@@ -198,9 +198,11 @@ static bool guard_connected() {
 }
 
 // ---------------------------------------------------------------- navigation
+static void update_settings();
 static void show_page(int i) {
   s_page = i;
   update_camera_active();
+  if (i == PG_SETTINGS) update_settings();   // fill it now, not on the next 1 s tick
   for (int k = 0; k < NPAGES; k++) {
     if (k == i) lv_obj_remove_flag(s_pages[k], LV_OBJ_FLAG_HIDDEN);
     else lv_obj_add_flag(s_pages[k], LV_OBJ_FLAG_HIDDEN);
@@ -209,6 +211,18 @@ static void show_page(int i) {
   }
 }
 static void nav_cb(lv_event_t *e) { show_page((int)ev_user(e)); }
+
+bool ui_show_page_named(const char *name) {
+  static const char *names[NPAGES] = {"home", "camera", "control", "filament", "settings"};
+  for (int i = 0; i < NPAGES; i++) {
+    if (strcasecmp(name, names[i]) == 0) {
+      if (cam_full) { lv_obj_delete(cam_full); cam_full = nullptr; cam_full_img = nullptr; }
+      show_page(i);
+      return true;
+    }
+  }
+  return false;
+}
 
 // ---------------------------------------------------------------- top bar
 static void build_topbar(lv_obj_t *scr) {
@@ -872,6 +886,12 @@ static void refresh_cb(lv_event_t *) {
 
 static void do_restart(intptr_t) { ESP.restart(); }
 static void restart_cb(lv_event_t *) { confirm("Restart", "Restart BambuMonitor?", do_restart, 0, "Restart"); }
+static void do_factory_reset(intptr_t) { config_factory_reset(); }
+static void factory_reset_cb(lv_event_t *) {
+  confirm("Factory reset",
+          "Erase ALL settings (WiFi, printer, access code, passwords, brightness) and restart into setup?",
+          do_factory_reset, 0, "Erase", C_ERR);
+}
 
 static void build_settings(lv_obj_t *page) {
   lv_obj_t *ic = mk_box(page, 6, 8, 420, 224);
@@ -905,8 +925,9 @@ static void build_settings(lv_obj_t *page) {
   if (g_cfg.camera_enabled) lv_obj_add_state(sw_cam, LV_STATE_CHECKED);
   lv_obj_add_event_cb(sw_cam, cam_sw_cb, LV_EVENT_VALUE_CHANGED, nullptr);
 
-  mk_btn(dc, LV_SYMBOL_REFRESH " Refresh status", 12, 124, 336, 42, refresh_cb);
-  mk_btn(dc, LV_SYMBOL_POWER " Restart", 12, 172, 336, 42, restart_cb, 0, C_CARD2);
+  mk_btn(dc, LV_SYMBOL_REFRESH " Refresh", 12, 124, 165, 42, refresh_cb);
+  mk_btn(dc, LV_SYMBOL_POWER " Restart", 183, 124, 165, 42, restart_cb, 0, C_CARD2);
+  mk_btn(dc, LV_SYMBOL_TRASH " Factory reset", 12, 172, 336, 42, factory_reset_cb, 0, C_ERR);
 
   lv_obj_t *hc = mk_box(page, 6, 240, 788, 130);
   t = mk_label(hc, "PRINTER MESSAGES (HMS)", &lv_font_montserrat_12, C_MUTED);
@@ -1104,7 +1125,7 @@ void ui_show_setup(const char *ssid, const char *url) {
   snprintf(b, sizeof(b),
            "1.  On your phone, join the WiFi network\n        %s\n\n"
            "2.  Open  %s  in a browser\n\n"
-           "3.  Enter your WiFi, printer IP, serial number\n     and LAN access code (printer: Settings > Network)",
+           "3.  Enter your WiFi, the printer IP address\n     and LAN access code (printer: Settings > Network)",
            ssid, url);
   lv_obj_t *l = mk_label(o, b, &lv_font_montserrat_24);
   lv_obj_align(l, LV_ALIGN_TOP_LEFT, 90, 140);

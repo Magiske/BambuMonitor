@@ -70,7 +70,7 @@ void setup() {
     return;
   }
   Serial.printf("[wifi] connected, ip %s\n", WiFi.localIP().toString().c_str());
-  configTzTime(g_cfg.tz.c_str(), "pool.ntp.org", "time.google.com");
+  configTzTime(g_cfg.tz_posix().c_str(), "pool.ntp.org", "time.google.com");
   web_begin(false);
   ota_begin();   // OTA works even before the printer is configured
 
