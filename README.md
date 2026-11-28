@@ -17,10 +17,10 @@ Screenshots come straight from the device: `http://<device-ip>/screenshot.bmp?pa
 control, filament, settings; same login as the settings page) returns what is on the display as a BMP.
 
 ## Features
-- **Home**: 3D preview of the G-code being printed (layers done in filament colour, current layer highlighted,
+- **Home**: 3D side view of the G-code being printed (layers done in filament colour, current layer highlighted,
   the rest as an outline), job name, progress, layer, time remaining and finish time,
   nozzle/bed temperatures, part fan and speed, light, pause/resume and stop (both ask first).
-  The preview downloads the job's `.3mf` from the printer's SD card over FTPS (port 990, same access code).
+  The preview downloads the job's G-code from the printer's SD card over FTPS (port 990, same access code).
 - **Camera**: live chamber camera (tap for full screen). It only streams while this tab is open.
 - **Control**: nozzle and bed targets (±5, Off, PLA/PETG/ABS/Cool presets), part/aux/chamber fan sliders,
   chamber light, speed profile (Silent/Standard/Sport/Ludicrous), XY/Z jog (1/10/50 mm), home, extrude/retract.

@@ -3,6 +3,15 @@
 Versions follow [semantic versioning](https://semver.org). The firmware version is set in
 `include/version.h` and shown on the Settings tab, the web setup page and the boot log.
 
+## [1.1.1] - 2026-11-28
+- Fix: G-code preview always failed with "no G-code inside <job>.gcode.3mf". The printer's FTP server
+  does not support REST (resume at offset), which reading the .3mf's zip directory relied on. The preview
+  now reads the plain G-code the printer extracts to `/cache/<job>_plate_<N>.gcode` for every job.
+- Fix: a preview loaded right at print start could show only the bottom of the model, because the printer was
+  still writing that file. The layer count in the file header is now checked, and the file is read again
+  until it is complete.
+- Preview is now drawn from a low side angle (15 degrees) instead of from above (35 degrees).
+
 ## [1.1.0] - 2026-11-28
 - Setup only asks for the printer IP and access code: the serial number is read from the printer
   (SSDP announcement, or its TLS certificate) and saved. Changing the IP reads it again.

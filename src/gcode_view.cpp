@@ -49,6 +49,7 @@ static struct {
   bool pen_up, has_pend;
   int16_t ax, ay, px, py; // last stored point (anchor) and pending point
   int tol2;               // max deviation squared, (0.01 mm)^2
+  int hdr_layers;         // "; total layer number: N" from the file header (0 = unknown)
   char line[200];
   int len;
   bool overlong;
@@ -186,6 +187,11 @@ static void parse_comment(const char *p) {
   if (!strncmp(p, "CHANGE_LAYER", 12) || !strncmp(p, "LAYER_CHANGE", 12) || !strncmp(p, "LAYER:", 6)) {
     P.marker_layer++;
     if (!P.m73) set_layer(P.marker_layer);
+    return;
+  }
+  if (!strncmp(p, "total layer number", 18)) {
+    const char *c = strchr(p, ':');
+    if (c) { c++; while (*c == ' ') c++; P.hdr_layers = (int)num(c); }
     return;
   }
   if (!strncmp(p, "filament_colour", 15)) {
@@ -412,9 +418,20 @@ static String basename(const String &p) {
 
 // The P1S keeps LAN/cloud jobs on the SD card; where depends on how the job was sent.
 static String find_file(Ftps &f, const String &gcode_file, const String &job, uint32_t &size) {
-  String cands[10];
+  String cands[12];
   int n = 0;
   String gf = gcode_file;
+  // When a job starts the printer extracts the plate's G-code to /cache/<job>_plate_<N>.gcode.
+  // Use that first: it is plain text, and the printer's FTP server has no REST (502), so the
+  // .3mf (whose zip directory sits at the end) cannot be read without downloading all of it.
+  String plate = "1";
+  int pi = gf.lastIndexOf("plate_");
+  if (pi >= 0) {
+    int e = pi + 6;
+    while (e < (int)gf.length() && isdigit((unsigned char)gf[e])) e++;
+    if (e > pi + 6) plate = gf.substring(pi + 6, e);
+  }
+  if (job.length()) cands[n++] = "/cache/" + job + "_plate_" + plate + ".gcode";
   bool gf_file = (gf.endsWith(".3mf") || gf.endsWith(".gcode")) && gf.indexOf("/Metadata/") < 0 && !gf.startsWith("/data/");
   if (gf_file) {
     cands[n++] = gf.startsWith("/") ? gf : "/" + gf;
@@ -443,7 +460,9 @@ static String find_file(Ftps &f, const String &gcode_file, const String &job, ui
         String name = list.substring(s, e);
         name.trim();
         s = e + 1;
-        if (!name.endsWith(".3mf") || basename(name).indexOf(job) < 0) continue;
+        String bn = basename(name);
+        bool extracted = name.endsWith(".gcode") && bn.startsWith(job + "_plate_");
+        if (!extracted && (!name.endsWith(".3mf") || bn.indexOf(job) < 0)) continue;
         String path = name.startsWith("/") ? name : (strcmp(dir, "/") ? String(dir) + "/" + name : "/" + name);
         if (f.size(path, size)) return path;
       }
@@ -534,7 +553,7 @@ static bool zip_find_gcode(Ftps &f, const String &path, uint32_t size, const Str
 
 // ---------------------------------------------------------------- projection + render
 static const float AZ = 30.0f * (float)M_PI / 180.0f;   // view rotation around Z
-static const float EL = 35.0f * (float)M_PI / 180.0f;   // camera elevation
+static const float EL = 15.0f * (float)M_PI / 180.0f;   // camera elevation: low, a side view
 
 static void project() {
   float ca = cosf(AZ), sa = sinf(AZ), ce = cosf(EL), se = sinf(EL);
@@ -649,7 +668,9 @@ static void render(uint16_t *b, int layer, bool finished) {
 }
 
 // ---------------------------------------------------------------- job loading
-static bool load_job(const String &gcode_file, const String &job) {
+enum { LOAD_FAIL = 0, LOAD_OK = 1, LOAD_INCOMPLETE = -1 };
+static int load_job(const String &gcode_file, const String &job, int expect_layers) {
+  bool incomplete = false;
   reset_store();
   set_status(true, "Loading print preview...");
   Ftps *f = new Ftps();
@@ -669,7 +690,11 @@ static bool load_job(const String &gcode_file, const String &job) {
     uint32_t start = 0;
     if (path.endsWith(".3mf")) {
       ZipEntry e;
-      if (!zip_find_gcode(*f, path, size, gcode_file, e)) { set_status(true, "Preview: no G-code inside %s", basename(path).c_str()); break; }
+      if (!zip_find_gcode(*f, path, size, gcode_file, e)) {
+        if (f->last_error().indexOf("REST") >= 0) set_status(true, "Preview: printer cannot seek in %s", basename(path).c_str());
+        else set_status(true, "Preview: no G-code inside %s", basename(path).c_str());
+        break;
+      }
       Serial.printf("[gcode] entry %s method %u, %llu -> %llu bytes\n", e.name.c_str(), (unsigned)e.method, e.comp, e.uncomp);
       if (e.method != 0 && e.method != 8) { set_status(true, "Preview: unsupported compression"); break; }
       st->zipped = true;
@@ -712,15 +737,24 @@ static bool load_job(const String &gcode_file, const String &job) {
     }
     if (st->err) { set_status(true, "Preview: file is damaged"); break; }
     if (!r && !st->done) { set_status(true, "Preview: %s", f->last_error().c_str()); break; }
+    // The printer unpacks /cache/<job>_plate_N.gcode while the print starts; reading it too early
+    // gives only the first layers. Compare with the layer count the file (or the printer) announces.
+    int want = P.hdr_layers > 0 ? P.hdr_layers : expect_layers - 1;   // printer count: allow off-by-one
+    if (!s_truncated && want > 0 && s_max_layer < want) {
+      Serial.printf("[gcode] file incomplete: %d of %d layers\n", s_max_layer, want);
+      set_status(true, "Loading print preview... (printer is still preparing the file)");
+      incomplete = true;
+      break;
+    }
     if (s_rec_n == 0 || s_max_layer == 0) { set_status(true, "Preview: no toolpath found in the file"); break; }
     ok = true;
   } while (false);
   if (st) { free(st->inf); free(st->dict); free(st); }
   delete f;
-  if (!ok) return false;
+  if (!ok) return incomplete ? LOAD_INCOMPLETE : LOAD_FAIL;
   project();
   build_lut();
-  return true;
+  return LOAD_OK;
 }
 
 // ---------------------------------------------------------------- task
@@ -732,7 +766,7 @@ static void push_frame(uint16_t *b) {
 
 static void view_task(void *) {
   String loaded_key, failed_key;
-  int fails = 0;
+  int fails = 0, waits = 0;
   uint32_t next_try = 0;
   int shown_layer = -1;
   bool shown_fin = false, shown = false;
@@ -748,18 +782,23 @@ static void view_task(void *) {
       continue;
     }
     if (key != loaded_key) {
-      if (key == failed_key && (fails >= 4 || millis() < next_try)) continue;
-      if (key != failed_key) fails = 0;
+      if (key == failed_key && (fails >= 4 || (int32_t)(millis() - next_try) < 0)) continue;
+      if (key != failed_key) { fails = 0; waits = 0; }
       shown = false;
-      if (load_job(s.gcode_file, s.job_name)) {
+      int r = load_job(s.gcode_file, s.job_name, s.total_layers);
+      if (r == LOAD_OK) {
         loaded_key = key;
         failed_key = "";
         shown_layer = -1;
       } else {
         loaded_key = "";
         failed_key = key;
-        fails++;
-        next_try = millis() + 30000 * fails;
+        if (r == LOAD_INCOMPLETE && ++waits <= 60) {
+          next_try = millis() + 8000;   // printer still writing the file: try again soon
+        } else {
+          fails++;
+          next_try = millis() + 30000 * fails;
+        }
         continue;
       }
     }

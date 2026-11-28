@@ -241,7 +241,7 @@ bool Ftps::retr(const String &path, uint32_t rest, DataCb cb, void *user) { retu
 
 static bool collect_cb(const uint8_t *d, size_t n, void *u) {
   String *s = (String *)u;
-  if (s->length() > 32768) return false;
+  if (s->length() > 128 * 1024) return false;   // the printer's /cache can hold hundreds of files
   s->concat((const char *)d, n);
   return true;
 }
