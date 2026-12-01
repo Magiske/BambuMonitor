@@ -17,6 +17,7 @@ class Ftps {
   // RETR from byte offset `rest`
   bool retr(const String &path, uint32_t rest, DataCb cb, void *user);
   bool nlst(const String &dir, String &out);
+  bool list(const String &dir, String &out);   // LIST: "ls -l" style lines with size and date
   const String &last_error() const { return m_err; }
   // TLS handshake only: returns the CN of the server certificate (Bambu printers use their serial), or ""
   static String peer_cn(const String &host, uint16_t port);

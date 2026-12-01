@@ -443,6 +443,41 @@ void printer_load_tray(int tray_id, int cur_temp, int tar_temp) {
 
 void printer_unload(int cur_temp) { printer_load_tray(TRAY_NONE, cur_temp, cur_temp); }
 
+void printer_print_file(const String &path, int plate, bool bed_leveling, bool timelapse, bool use_ams) {
+  String rel = path.startsWith("/") ? path.substring(1) : path;
+  String base = rel.substring(rel.lastIndexOf('/') + 1);
+  JsonDocument d;
+  if (rel.endsWith(".3mf")) {
+    String name = base;
+    if (name.endsWith(".gcode.3mf")) name.remove(name.length() - 10);
+    else name.remove(name.length() - 4);
+    JsonObject p = print_cmd(d, "project_file");
+    p["param"] = "Metadata/plate_" + String(max(plate, 1)) + ".gcode";
+    p["url"] = "file:///sdcard/" + rel;
+    p["subtask_name"] = name;
+    p["md5"] = "";
+    p["profile_id"] = "0";
+    p["project_id"] = "0";
+    p["subtask_id"] = "0";
+    p["task_id"] = "0";
+    p["bed_type"] = "auto";
+    p["timelapse"] = timelapse;
+    p["bed_leveling"] = bed_leveling;
+    p["flow_cali"] = false;
+    p["vibration_cali"] = false;
+    p["layer_inspect"] = false;
+    p["use_ams"] = use_ams;
+    if (use_ams) {
+      // filament N -> AMS slot N (the slicer's own mapping is not available here)
+      JsonArray m = p["ams_mapping"].to<JsonArray>();
+      for (int i = 0; i < 4; i++) m.add(i);
+    }
+  } else {
+    print_cmd(d, "gcode_file")["param"] = "/sdcard/" + rel;
+  }
+  send_doc(d);
+}
+
 void printer_ams_retry() {
   JsonDocument d;
   print_cmd(d, "ams_control")["param"] = "resume";

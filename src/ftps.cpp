@@ -251,6 +251,11 @@ bool Ftps::nlst(const String &dir, String &out) {
   return transfer("NLST " + dir, 0, collect_cb, &out);
 }
 
+bool Ftps::list(const String &dir, String &out) {
+  out = "";
+  return transfer("LIST " + dir, 0, collect_cb, &out);
+}
+
 String Ftps::peer_cn(const String &host, uint16_t port) {
   Ftps f;
   f.m_host = host;

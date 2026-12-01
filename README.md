@@ -15,11 +15,11 @@ BambuMonitor mounted on the front of a P1S, showing the Home page with a 3DBench
 | ![Home](docs/screenshots/home.png) | ![Camera](docs/screenshots/camera.png) |
 | **Control** | **Filament** |
 | ![Control](docs/screenshots/control.png) | ![Filament](docs/screenshots/filament.png) |
-| **Settings** | |
-| ![Settings](docs/screenshots/settings.png) | |
+| **Files** | **Settings** |
+| ![Files](docs/screenshots/files.png) | ![Settings](docs/screenshots/settings.png) |
 
 Screenshots come straight from the device: `http://<device-ip>/screenshot.bmp?page=home` (pages: home, camera,
-control, filament, settings; same login as the settings page) returns what is on the display as a BMP.
+control, filament, files, settings; same login as the settings page) returns what is on the display as a BMP.
 
 ## Features
 - **Home**: 3D side view of the G-code being printed (layers done in filament colour, current layer highlighted,
@@ -32,7 +32,11 @@ control, filament, settings; same login as the settings page) returns what is on
   Motion is locked while printing.
 - **Filament**: AMS units and external spool with colour, type, brand and remaining %, the loaded slot marked,
   **Load / Unload** (heats to the filament's temperature, asks first), AMS **Retry**, change progress.
-- **Settings**: connection info, brightness, camera on/off, refresh status, restart, factory reset, HMS error codes.
+- **Files**: print a `.3mf` or `.gcode` file that is already on the printer's SD card. Lists `/`, `/cache` and
+  `/model` (newest first), with plate selection (picked from `..._plate_N` file names) and AMS on/off.
+  Bed leveling and timelapse come from the Settings tab.
+- **Settings**: connection info, brightness, camera on/off, bed leveling and timelapse for SD card prints,
+  refresh status, restart, factory reset, HMS error codes.
 - Follows the printer automatically if its IP changes (SSDP discovery on UDP 2021).
 
 ## Setup

@@ -1,4 +1,5 @@
 #include "config.h"
+#include "sdcard.h"
 #include "version.h"
 #include "board.h"
 #include <Preferences.h>
@@ -36,6 +37,8 @@ void config_save() {
   p.putUChar("tzdst", g_cfg.tz_dst);
   p.putUChar("bright", g_cfg.brightness);
   p.putBool("cam", g_cfg.camera_enabled);
+  p.putBool("bedlvl", g_cfg.bed_leveling);
+  p.putBool("tlapse", g_cfg.timelapse);
   p.putString("otapass", g_cfg.ota_pass);
   p.end();
 }
@@ -127,6 +130,8 @@ void config_load() {
   if (g_cfg.tz_dst > TZ_DST_US) g_cfg.tz_dst = TZ_DST_NONE;
   g_cfg.brightness = p.getUChar("bright", 100);
   g_cfg.camera_enabled = p.getBool("cam", true);
+  g_cfg.bed_leveling = p.getBool("bedlvl", true);
+  g_cfg.timelapse = p.getBool("tlapse", false);
   g_cfg.ota_pass = p.getString("otapass", "bambumon");
   bool skip_sd = p.getBool("nosd", false);   // set by a factory reset: start clean once
   p.end();
@@ -258,6 +263,12 @@ static void handle_root() {
   h += ">On</option><option value=0";
   h += g_cfg.camera_enabled ? "" : " selected";
   h += ">Off</option></select>";
+  const char *sel_style = " style='width:100%;padding:8px;margin:4px 0 16px;background:#1c2228;color:#fff;border:1px solid #333;border-radius:6px'>";
+  h += "<label>Bed leveling (SD card prints)</label><select name=bedlvl"; h += sel_style;
+  h += g_cfg.bed_leveling ? "<option value=1 selected>On</option><option value=0>Off</option>" : "<option value=1>On</option><option value=0 selected>Off</option>";
+  h += "</select><label>Timelapse (SD card prints)</label><select name=tlapse"; h += sel_style;
+  h += g_cfg.timelapse ? "<option value=1 selected>On</option><option value=0>Off</option>" : "<option value=1>On</option><option value=0 selected>Off</option>";
+  h += "</select>";
   h += F("<button type=submit>Save &amp; restart</button></form><br><a href=/update style='color:#00ae42'>Firmware update &rarr;</a>"
          " &nbsp; <a href=/status style='color:#00ae42'>Printer status &rarr;</a>"
          "<br><br><form method=post action=/reset onsubmit=\"return confirm('Erase ALL settings (WiFi, printer, passwords) and restart into setup?')\">"
@@ -282,6 +293,8 @@ static void handle_save() {
   if (s_web.hasArg("tzdst")) g_cfg.tz_dst = constrain(s_web.arg("tzdst").toInt(), 0, 2);
   if (s_web.arg("otapass").length()) g_cfg.ota_pass = s_web.arg("otapass");
   if (s_web.hasArg("cam")) g_cfg.camera_enabled = s_web.arg("cam") == "1";
+  if (s_web.hasArg("bedlvl")) g_cfg.bed_leveling = s_web.arg("bedlvl") == "1";
+  if (s_web.hasArg("tlapse")) g_cfg.timelapse = s_web.arg("tlapse") == "1";
   g_cfg.wifi_ssid.trim(); g_cfg.printer_ip.trim(); g_cfg.printer_serial.trim(); g_cfg.access_code.trim();
   config_save();
   s_web.send(200, "text/html", "<html><body style='font-family:sans-serif;background:#101418;color:#e8e8e8'>"
@@ -434,6 +447,10 @@ static void handle_status() {
   d["hms_count"] = s.hms_count;
   d["camera_fps"] = camera_fps();
   d["camera_enabled"] = g_cfg.camera_enabled;
+  d["bed_leveling"] = g_cfg.bed_leveling;
+  d["timelapse"] = g_cfg.timelapse;
+  d["sd_status"] = sd_status();
+  d["sd_busy"] = sd_busy();
   d["heap_internal"] = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
   d["heap_psram"] = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
   d["heap_internal_min"] = (uint32_t)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);

@@ -11,6 +11,8 @@ struct AppConfig {
   uint8_t tz_dst = TZ_DST_EU;    // daylight saving rule
   uint8_t brightness = 100;
   bool camera_enabled = true;
+  bool bed_leveling = true;      // print options used when starting a file from the SD card
+  bool timelapse = false;
   String ota_pass = "bambumon";   // ArduinoOTA + web /update (user "admin")
 
   bool wifi_ok() const { return wifi_ssid.length() > 0; }

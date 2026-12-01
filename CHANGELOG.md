@@ -3,6 +3,14 @@
 Versions follow [semantic versioning](https://semver.org). The firmware version is set in
 `include/version.h` and shown on the Settings tab, the web setup page and the boot log.
 
+## [1.3.0] - 2026-12-01
+- **Print from the SD card**: new Files tab lists the `.3mf` and `.gcode` files on the printer's SD card
+  (`/`, `/cache`, `/model`), newest first with sizes, 6 per page. Pick a file, the plate (set automatically
+  for `..._plate_N.gcode.3mf` exports) and whether to use the AMS, then Print (asks first; refused while printing).
+- Bed leveling and timelapse for those prints are switches on the Settings tab and on the web setup page,
+  saved with the other settings.
+- Settings tab: Refresh, Restart and Factory reset now share one row.
+- `/status` reports the SD listing state.
 ## [1.2.0] - 2026-11-28
 - Shaded G-code preview: walls are lit by how they face a light from the front left, a depth buffer hides
   the far side, and surfaces further back and lower down are slightly darker. The not-yet-printed part is

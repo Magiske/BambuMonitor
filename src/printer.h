@@ -78,5 +78,7 @@ void printer_set_fan(int which, int pct);   // 1 part, 2 aux, 3 chamber
 void printer_load_tray(int tray_id, int cur_temp, int tar_temp); // 0..15 AMS, 254 external
 void printer_unload(int cur_temp);
 void printer_ams_retry();
+// start a print from a file on the printer's SD card (.3mf: plate N; .gcode: plate ignored)
+void printer_print_file(const String &path, int plate, bool bed_leveling, bool timelapse, bool use_ams);
 
 const char *stage_text(int stg);
