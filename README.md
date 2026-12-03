@@ -32,6 +32,8 @@ control, filament, files, settings; same login as the settings page) returns wha
   Motion is locked while printing.
 - **Filament**: AMS units and external spool with colour, type, brand and remaining %, the loaded slot marked,
   **Load / Unload** (heats to the filament's temperature, asks first), AMS **Retry**, change progress.
+  When the printer asks whether filament came out of the nozzle, answer with **Done** or **Retry**; after Done
+  the nozzle is switched off (unless a print is running).
 - **Files**: print a `.3mf` or `.gcode` file that is already on the printer's SD card. Lists `/`, `/cache` and
   `/model` (newest first), with plate selection (picked from `..._plate_N` file names) and AMS on/off.
   Bed leveling and timelapse come from the Settings tab.

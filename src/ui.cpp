@@ -146,7 +146,7 @@ static int s_step = 10;
 
 // filament
 static lv_obj_t *bm_units, *tray_tiles[4], *tray_sw[4], *tray_type[4], *tray_sub[4], *tray_rem[4], *tray_tag[4];
-static lv_obj_t *l_f_status, *l_f_noz, *btn_load, *btn_unload, *btn_retry, *l_f_unit;
+static lv_obj_t *l_f_status, *l_f_noz, *btn_load, *btn_unload, *btn_retry, *btn_done, *l_f_unit;
 static int s_unit = 0;            // 0..3 AMS, 4 = external
 static int s_sel = -1;            // selected tray index within unit
 static int s_unit_map[5];         // button index -> unit
@@ -420,6 +420,32 @@ static void update_home() {
 }
 
 // ---------------------------------------------------------------- control
+// After a load is confirmed with Done the printer goes back to the load temperature and stays there.
+// Switch the nozzle off once the load has really ended. Anything that needs heat cancels this.
+static uint32_t s_cool_start = 0, s_cool_ok = 0, s_cool_sent = 0;   // s_cool_start 0 = not armed
+static void cool_cancel() { s_cool_start = 0; }
+static void cool_arm() {
+  s_cool_start = millis() | 1;
+  s_cool_ok = s_cool_sent = 0;
+}
+static void cool_tick() {
+  if (!s_cool_start) return;
+  uint32_t now = millis();
+  if (!S.mqtt_connected || S.is_printing() || now - s_cool_start > 120000) { cool_cancel(); return; }
+  bool changing = S.asks_extruded() || ((S.ams_status >> 8) & 0xFF) == 1 || S.stage == 4 || S.stage == 22 || S.stage == 24;
+  if (changing) { s_cool_ok = 0; return; }
+  if (!s_cool_ok) s_cool_ok = now | 1;
+  if (now - s_cool_ok < 4000) return;   // settled for 4 s
+  if (S.nozzle_target > 0) {
+    if (!s_cool_sent || now - s_cool_sent > 5000) {
+      printer_gcode("M104 S0\n");
+      s_cool_sent = now | 1;
+    }
+  } else if (now - s_cool_ok > 20000) {
+    cool_cancel();   // stayed off
+  }
+}
+
 static void send_noz_cb(lv_timer_t *) {
   t_noz = nullptr;
   if (s_pend_noz >= 0) printer_gcode("M104 S" + String(s_pend_noz) + "\n");
@@ -430,6 +456,7 @@ static void send_bed_cb(lv_timer_t *) {
 }
 
 static void set_noz_target(int v) {
+  cool_cancel();   // the user decides
   s_pend_noz = constrain(v, 0, 300);
   if (t_noz) lv_timer_reset(t_noz);
   else { t_noz = lv_timer_create(send_noz_cb, 900, nullptr); lv_timer_set_repeat_count(t_noz, 1); }
@@ -688,17 +715,19 @@ static int current_temp_for_unload() {
   int gid = S.tray_now;
   if (gid == TRAY_EXTERNAL) return S.ext.load_temp();
   if (gid >= 0 && gid < MAX_AMS * 4) return S.ams[gid / 4].trays[gid % 4].load_temp();
-  return 220;
+  return S.ext.load_temp();
 }
 
 static void do_load(intptr_t gid) {
+  cool_cancel();
   const Tray *t = gid == TRAY_EXTERNAL ? &S.ext : &S.ams[gid / 4].trays[gid % 4];
   int tar = t->load_temp();
-  int cur = S.tray_now != TRAY_NONE ? current_temp_for_unload() : tar;
+  int cur = S.loaded_tray() != TRAY_NONE ? current_temp_for_unload() : tar;
   printer_load_tray((int)gid, cur, tar);
   toast("Loading filament...", C_ACCENT);
 }
 static void do_unload(intptr_t) {
+  cool_cancel();
   printer_unload(current_temp_for_unload());
   toast("Unloading filament...", C_ACCENT);
 }
@@ -709,17 +738,20 @@ static void load_cb(lv_event_t *) {
   if (!t || (s_unit != 4 && s_sel < 0)) { toast("Select a slot first"); return; }
   if (!t->present && s_unit != 4) { toast("That slot is empty", C_WARN); return; }
   int gid = tray_gid(s_unit, s_sel < 0 ? 0 : s_sel);
-  if (gid == S.tray_now) { toast("That filament is already loaded"); return; }
+  int now = S.loaded_tray();
+  // External spool: the sensor also sees filament that was only pushed in by hand, so never refuse, just ask.
+  if (gid == now && gid != TRAY_EXTERNAL) { toast("That filament is already loaded"); return; }
   static char msg[160];
   snprintf(msg, sizeof(msg), "Load %s from %s?\nNozzle heats to %d.%s", t->present ? t->type.c_str() : "filament",
            tray_name(gid).c_str(), t->load_temp(),
-           S.tray_now != TRAY_NONE ? "\nThe current filament is unloaded first." : "");
+           now == TRAY_NONE ? "" : now == gid ? "\nThe printer reports filament in the extruder."
+                                              : "\nThe current filament is unloaded first.");
   confirm("Load filament", msg, do_load, gid, "Load");
 }
 
 static void unload_cb(lv_event_t *) {
   if (!guard_not_printing()) return;
-  if (S.tray_now == TRAY_NONE) { toast("No filament is loaded"); return; }
+  if (S.loaded_tray() == TRAY_NONE && S.ext_switch != 1) { toast("No filament is loaded"); return; }
   static char msg[128];
   snprintf(msg, sizeof(msg), "Unload filament from %s?\nNozzle heats to %d.", tray_name(S.tray_now).c_str(),
            current_temp_for_unload());
@@ -728,8 +760,19 @@ static void unload_cb(lv_event_t *) {
 
 static void retry_cb(lv_event_t *) {
   if (!guard_connected()) return;
+  cool_cancel();
   printer_ams_retry();
-  toast("Retrying AMS step");
+  toast(S.asks_extruded() ? "Extruding again..." : "Retrying AMS step");
+}
+
+static void done_cb(lv_event_t *) {
+  if (!guard_connected() || !S.asks_extruded()) return;
+  printer_ams_done();
+  if (S.is_printing()) toast("Sent: filament extruded", C_ACCENT);
+  else {
+    cool_arm();
+    toast("Filament loaded, nozzle switches off", C_ACCENT);
+  }
 }
 
 static void build_filament(lv_obj_t *page) {
@@ -784,6 +827,9 @@ static void build_filament(lv_obj_t *page) {
   btn_retry = mk_btn(act, LV_SYMBOL_REFRESH " Retry", 400, 16, 116, 60, retry_cb, 0, C_CARD2);
   btn_unload = mk_btn(act, LV_SYMBOL_UPLOAD " Unload", 524, 16, 124, 60, unload_cb, 0, C_CARD2);
   btn_load = mk_btn(act, LV_SYMBOL_DOWNLOAD " Load", 656, 16, 120, 60, load_cb, 0, C_ACCENT);
+  // takes the place of Load/Unload while the printer asks whether filament came out of the nozzle
+  btn_done = mk_btn(act, LV_SYMBOL_OK " Done", 524, 16, 252, 60, done_cb, 0, C_ACCENT);
+  lv_obj_add_flag(btn_done, LV_OBJ_FLAG_HIDDEN);
 }
 
 static void rebuild_unit_buttons() {
@@ -824,7 +870,7 @@ static void update_filament() {
     lv_obj_remove_flag(tray_tiles[i], LV_OBJ_FLAG_HIDDEN);
     const Tray *t = sel_tray(s_unit, i);
     int gid = tray_gid(s_unit, i);
-    bool loaded = gid == S.tray_now;
+    bool loaded = gid == S.loaded_tray();
     if (t && t->present) {
       lv_obj_set_style_bg_color(tray_sw[i], col(t->color), 0);
       lv_obj_set_style_bg_opa(tray_sw[i], LV_OPA_COVER, 0);
@@ -853,20 +899,30 @@ static void update_filament() {
   } else b[0] = 0;
   lv_label_set_text(l_f_unit, b);
 
+  bool ask = S.asks_extruded();
+  lv_obj_set_flag(btn_done, LV_OBJ_FLAG_HIDDEN, !ask);
+  lv_obj_set_flag(btn_load, LV_OBJ_FLAG_HIDDEN, ask);
+  lv_obj_set_flag(btn_unload, LV_OBJ_FLAG_HIDDEN, ask);
+
   int main_st = (S.ams_status >> 8) & 0xFF;
-  if (main_st == 1 || S.stage == 22 || S.stage == 24 || S.stage == 4) {
+  if (ask) {
+    snprintf(b, sizeof(b), "Did filament come out of the nozzle?");
+    lv_obj_set_style_text_color(l_f_status, col(C_WARN), 0);
+  } else if (main_st == 1 || S.stage == 22 || S.stage == 24 || S.stage == 4) {
     snprintf(b, sizeof(b), LV_SYMBOL_REFRESH " %s", S.stage == 22 ? "Unloading filament..." : S.stage == 24 ? "Loading filament..." : "Changing filament...");
     lv_obj_set_style_text_color(l_f_status, col(C_WARN), 0);
   } else {
-    String n = tray_name(S.tray_now);
-    snprintf(b, sizeof(b), "Loaded: %s", S.tray_now == TRAY_NONE ? "nothing" : n.c_str());
+    int now = S.loaded_tray();
+    String n = tray_name(now);
+    snprintf(b, sizeof(b), "Loaded: %s", now == TRAY_NONE ? "nothing" : n.c_str());
     lv_obj_set_style_text_color(l_f_status, col(C_TEXT), 0);
   }
   lv_label_set_text(l_f_status, b);
-  if (S.print_error) snprintf(b, sizeof(b), "Nozzle %.0f / %.0f    Error 0x%08X", S.nozzle, S.nozzle_target, S.print_error);
+  if (ask) snprintf(b, sizeof(b), "Nozzle %.0f / %.0f\nYes: Done.   No: push it in slightly, then Retry", S.nozzle, S.nozzle_target);
+  else if (S.print_error) snprintf(b, sizeof(b), "Nozzle %.0f / %.0f    Error 0x%08X", S.nozzle, S.nozzle_target, S.print_error);
   else snprintf(b, sizeof(b), "Nozzle %.0f / %.0f", S.nozzle, S.nozzle_target);
   lv_label_set_text(l_f_noz, b);
-  lv_obj_set_style_text_color(l_f_noz, col(S.print_error ? C_ERR : C_MUTED), 0);
+  lv_obj_set_style_text_color(l_f_noz, col(S.print_error && !ask ? C_ERR : C_MUTED), 0);
 }
 
 // ---------------------------------------------------------------- files (print from SD card)
@@ -932,7 +988,11 @@ static void fl_update_detail() {
 static void fl_row_cb(lv_event_t *e) {
   int i = s_fl_top + (int)ev_user(e);
   if (i >= s_fl_n) return;
-  if (i != s_fl_sel) s_fl_plate = 1;
+  if (i != s_fl_sel) {
+    // the slicer names exported plates "<name>_plate_<N>.gcode.3mf": start on that plate
+    const char *p = strstr(s_fl_files[i].path, "_plate_");
+    s_fl_plate = p && isdigit((unsigned char)p[7]) ? constrain(atoi(p + 7), 1, 50) : 1;
+  }
   s_fl_sel = i;
   fl_update_detail();
 }
@@ -989,6 +1049,7 @@ static void fl_plate_cb(lv_event_t *e) {
 
 static void do_print_file(intptr_t) {
   if (s_fl_sel < 0) return;
+  cool_cancel();
   bool ams = lv_obj_has_state(sw_fl_ams, LV_STATE_CHECKED);
   printer_print_file(s_fl_files[s_fl_sel].path, s_fl_plate, g_cfg.bed_leveling, g_cfg.timelapse, ams);
   toast("Starting print...", C_ACCENT);
@@ -1228,6 +1289,7 @@ static void ui_tick(lv_timer_t *) {
     update_control();
     update_filament();
   }
+  cool_tick();
   if (slow) {
     last_slow = millis();
     time_t now = time(nullptr);

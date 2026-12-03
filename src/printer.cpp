@@ -104,6 +104,7 @@ static void merge_print(JsonObjectConst p, PrinterState &s) {
   if (p["wifi_signal"].is<const char *>()) s.wifi_signal = p["wifi_signal"].as<const char *>();
   if (!p["print_error"].isNull()) s.print_error = as_int(p["print_error"]);
   if (!p["ams_status"].isNull()) s.ams_status = as_int(p["ams_status"]);
+  if (!p["hw_switch_state"].isNull()) s.ext_switch = as_int(p["hw_switch_state"], -1);
 
   if (p["lights_report"].is<JsonArrayConst>()) {
     for (JsonObjectConst l : p["lights_report"].as<JsonArrayConst>()) {
@@ -481,6 +482,12 @@ void printer_print_file(const String &path, int plate, bool bed_leveling, bool t
 void printer_ams_retry() {
   JsonDocument d;
   print_cmd(d, "ams_control")["param"] = "resume";
+  send_doc(d);
+}
+
+void printer_ams_done() {
+  JsonDocument d;
+  print_cmd(d, "ams_control")["param"] = "done";
   send_doc(d);
 }
 

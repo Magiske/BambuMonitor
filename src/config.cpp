@@ -442,6 +442,8 @@ static void handle_status() {
   d["light"] = s.light_on;
   d["wifi_signal"] = s.wifi_signal;
   d["tray_now"] = s.tray_now;
+  d["tray_tar"] = s.tray_tar;
+  d["ext_switch"] = s.ext_switch;
   d["ams_status"] = s.ams_status;
   d["print_error"] = s.print_error;
   d["hms_count"] = s.hms_count;

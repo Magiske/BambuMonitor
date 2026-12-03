@@ -50,6 +50,14 @@ struct PrinterState {
   int tray_now = TRAY_NONE, tray_tar = TRAY_NONE;
   int ams_status = 0;
   int print_error = 0;
+  int ext_switch = -1;           // filament sensor in the extruder: 1 filament, 0 empty, -1 not reported
+
+  // What is really loaded: the printer can keep reporting the external spool as tray_now after it was
+  // unloaded, so for that one the extruder's filament sensor decides.
+  int loaded_tray() const { return tray_now == TRAY_EXTERNAL && ext_switch == 0 ? TRAY_NONE : tray_now; }
+  // 07FF-8007 / 07FF-C00A are a question, not a fault: "has the filament been extruded? Done / Retry".
+  // The printer waits, nozzle hot, until it is answered.
+  bool asks_extruded() const { return print_error == 0x07FF8007 || print_error == 0x07FFC00A; }
 
   int hms_count = 0;
   uint32_t hms_attr[MAX_HMS], hms_code[MAX_HMS];
@@ -78,6 +86,7 @@ void printer_set_fan(int which, int pct);   // 1 part, 2 aux, 3 chamber
 void printer_load_tray(int tray_id, int cur_temp, int tar_temp); // 0..15 AMS, 254 external
 void printer_unload(int cur_temp);
 void printer_ams_retry();
+void printer_ams_done();                    // answer "has the filament been extruded?" with Done
 // start a print from a file on the printer's SD card (.3mf: plate N; .gcode: plate ignored)
 void printer_print_file(const String &path, int plate, bool bed_leveling, bool timelapse, bool use_ams);
 

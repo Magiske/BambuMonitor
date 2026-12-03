@@ -3,10 +3,22 @@
 Versions follow [semantic versioning](https://semver.org). The firmware version is set in
 `include/version.h` and shown on the Settings tab, the web setup page and the boot log.
 
+## [1.3.1] - 2026-12-03
+- Fix: loading from the external spool stopped with error 0x07FF8007 and a hot nozzle. That code is the
+  printer asking whether filament came out of the nozzle. The Filament tab now shows the question with
+  **Done** and **Retry**.
+- After Done the nozzle is switched off once the load has ended (not during a print; cancelled by setting a
+  temperature, Retry, another load/unload or starting a print).
+- Fix: "already loaded" when loading the external spool again after an unload. The printer can keep reporting
+  the spool as selected, so the extruder's filament sensor is checked too, and Load only asks to confirm.
+- Fix: choosing a `..._plate_N.gcode.3mf` file on the Files tab now selects plate N. This was announced for
+  1.3.0 but was missing from it: 1.3.0 always starts on plate 1.
+- `/status` also reports `tray_tar` and `ext_switch` (extruder filament sensor).
+
 ## [1.3.0] - 2026-12-01
 - **Print from the SD card**: new Files tab lists the `.3mf` and `.gcode` files on the printer's SD card
-  (`/`, `/cache`, `/model`), newest first with sizes, 6 per page. Pick a file, the plate (set automatically
-  for `..._plate_N.gcode.3mf` exports) and whether to use the AMS, then Print (asks first; refused while printing).
+  (`/`, `/cache`, `/model`), newest first with sizes, 6 per page. Pick a file, the plate
+  and whether to use the AMS, then Print (asks first; refused while printing).
 - Bed leveling and timelapse for those prints are switches on the Settings tab and on the web setup page,
   saved with the other settings.
 - Settings tab: Refresh, Restart and Factory reset now share one row.
