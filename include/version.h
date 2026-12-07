@@ -1,3 +1,3 @@
 #pragma once
 // Firmware version (semantic versioning). Bump with each release and tag the commit vX.Y.Z.
-#define FW_VERSION "1.3.1"
+#define FW_VERSION "1.3.2"

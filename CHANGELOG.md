@@ -3,6 +3,16 @@
 Versions follow [semantic versioning](https://semver.org). The firmware version is set in
 `include/version.h` and shown on the Settings tab, the web setup page and the boot log.
 
+## [1.3.2] - 2026-12-07
+- Fix: the Home preview said "Preview: no reply from printer" for big print files (12 MB here). The toolpath
+  didn't fit in memory, so the download was cut short to retry with more simplification, and the printer
+  then closed the FTP connection the retry needed.
+- Big files now leave out inner walls, infill and gap fill, which the outer wall hides in the side view.
+  That is about two thirds of the toolpath, so these files load in one download at full detail and render
+  faster. Smaller files still show everything.
+- Retries reconnect to the printer, and preview errors now say which step failed and why.
+- New `/log` page on the device (same login as the settings page): the recent log, readable without USB.
+
 ## [1.3.1] - 2026-12-03
 - Fix: loading from the external spool stopped with error 0x07FF8007 and a hot nozzle. That code is the
   printer asking whether filament came out of the nozzle. The Filament tab now shows the question with
