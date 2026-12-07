@@ -49,6 +49,8 @@ static struct {
   bool pen_up, has_pend;
   int16_t ax, ay, px, py; // last stored point (anchor) and pending point
   int tol2;               // max deviation squared, (0.01 mm)^2
+  bool lean;              // big file: leave out features hidden inside the part
+  bool hidden;            // current ";FEATURE:" is one of those
   int hdr_layers;         // "; total layer number: N" from the file header (0 = unknown)
   char line[200];
   int len;
@@ -124,6 +126,11 @@ static void seg(float x0, float y0, float x1, float y1) {
   if (P.layer < 1 || P.layer >= MAX_LAYERS || s_truncated) return;   // layer 0 = start G-code (purge line)
   if (P.layer > s_max_layer) open_layers(P.layer);
   else if (P.z > s_z1) s_z1 = P.z;
+  if (P.hidden) {   // not stored; the next visible segment starts a new stroke
+    flush_pending();
+    P.pen_up = true;
+    return;
+  }
   int16_t sx = q(x0), sy = q(y0), cx = q(x1), cy = q(y1);
   int16_t lx = P.has_pend ? P.px : P.ax, ly = P.has_pend ? P.py : P.ay;
   if (P.pen_up || abs(lx - sx) > 2 || abs(ly - sy) > 2) {
@@ -187,6 +194,16 @@ static void parse_comment(const char *p) {
   if (!strncmp(p, "CHANGE_LAYER", 12) || !strncmp(p, "LAYER_CHANGE", 12) || !strncmp(p, "LAYER:", 6)) {
     P.marker_layer++;
     if (!P.m73) set_layer(P.marker_layer);
+    return;
+  }
+  if (!strncmp(p, "FEATURE:", 8)) {
+    // Bambu/Orca feature names. Inner walls and infill are covered by the outer wall in the
+    // side view but make up about two thirds of the toolpath.
+    const char *f = p + 8;
+    while (*f == ' ') f++;
+    P.hidden = P.lean && (!strncmp(f, "Inner wall", 10) || !strncmp(f, "Sparse infill", 13) ||
+                          !strncmp(f, "Internal solid infill", 21) || !strncmp(f, "Gap infill", 10) ||
+                          !strncmp(f, "Internal Bridge", 15));
     return;
   }
   if (!strncmp(p, "total layer number", 18)) {
@@ -722,6 +739,16 @@ static void render(uint16_t *b, int layer, bool finished) {
 }
 
 // ---------------------------------------------------------------- job loading
+// How to fit a G-code file of this size into the toolpath buffer on the first download
+// (running out of space means downloading it again, ~1 minute per 5 MB).
+// A Bambu G-code needs about 28 records per KB with everything kept, and about a third of
+// that without the hidden features. Tolerance helps little: walls are curves.
+static void plan_fit(uint64_t gcode_bytes) {
+  uint64_t est = gcode_bytes * 28 / 1024, room = (uint64_t)s_rec_cap * 85 / 100;
+  P.lean = est > room;
+  P.tol2 = (P.lean && est / 3 > room) ? 16 * 16 : 8 * 8;
+}
+
 enum { LOAD_FAIL = 0, LOAD_OK = 1, LOAD_INCOMPLETE = -1 };
 static int load_job(const String &gcode_file, const String &job, int expect_layers) {
   bool incomplete = false;
@@ -755,8 +782,7 @@ static int load_job(const String &gcode_file, const String &job, int expect_laye
       st->method = e.method;
       st->left = st->total = (uint32_t)e.comp;
       start = (uint32_t)e.offset;
-      if (e.uncomp > 60ull * 1024 * 1024) P.tol2 = 18 * 18;   // big files: simplify harder to fit memory
-      else if (e.uncomp > 25ull * 1024 * 1024) P.tol2 = 12 * 12;
+      plan_fit(e.uncomp);
       if (st->method == 8) {
         st->inf = (tinfl_decompressor *)heap_caps_malloc(sizeof(tinfl_decompressor), MALLOC_CAP_SPIRAM);
         st->dict = (uint8_t *)heap_caps_malloc(TINFL_LZ_DICT_SIZE, MALLOC_CAP_SPIRAM);
@@ -766,28 +792,34 @@ static int load_job(const String &gcode_file, const String &job, int expect_laye
     } else {
       st->method = -1;
       st->total = size;
-      if (size > 25 * 1024 * 1024) P.tol2 = 12 * 12;
+      plan_fit(size);
     }
-    // If the simplified toolpath still doesn't fit, start over with a coarser tolerance
-    // rather than showing a model with its top cut off.
+    // If the toolpath still doesn't fit, start over leaner (then coarser) rather than
+    // showing a model with its top cut off.
     GcStream tmpl = *st;
     bool r = false;
     for (int attempt = 0; attempt < 3; attempt++) {
       int tol2 = P.tol2;
+      bool lean = P.lean;
       reset_store();
       P.tol2 = tol2;
+      P.lean = lean;
       *st = tmpl;
       if (st->inf) tinfl_init(st->inf);
       st->dict_pos = 0;
+      // The printer drops the control connection when a download is cut short, so start fresh.
+      if ((attempt > 0 || !f->connected()) && !f->connect(printer_host(), "bblp", g_cfg.access_code.c_str())) { r = false; break; }
       uint32_t t0 = millis();
       r = f->retr(path, start, stream_cb, st);
       if (st->err || (!r && !st->done)) break;
       feed_text("\n", 1);
       flush_pending();
-      Serial.printf("[gcode] parsed in %u ms: %u records, %d layers, tol %.2f mm%s\n", (unsigned)(millis() - t0),
-                    (unsigned)s_rec_n, s_max_layer, sqrtf((float)P.tol2) / 100, s_truncated ? " (full)" : "");
+      Serial.printf("[gcode] parsed in %u ms: %u records, %d layers, tol %.2f mm%s%s\n", (unsigned)(millis() - t0),
+                    (unsigned)s_rec_n, s_max_layer, sqrtf((float)P.tol2) / 100, P.lean ? ", outer surfaces only" : "",
+                    s_truncated ? " (full)" : "");
       if (!s_truncated) break;
-      P.tol2 *= 4;   // double the tolerance
+      if (!P.lean) P.lean = true;   // drop hidden features first: that frees about two thirds
+      else P.tol2 *= 4;            // then double the tolerance
     }
     if (st->err) { set_status(true, "Preview: file is damaged"); break; }
     if (!r && !st->done) { set_status(true, "Preview: %s", f->last_error().c_str()); break; }

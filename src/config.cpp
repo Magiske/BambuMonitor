@@ -417,6 +417,12 @@ static void handle_screenshot() {
   free(copy);
 }
 
+// ---------------------------------------------------------------- recent serial log
+static void handle_log() {
+  if (!check_auth()) return;
+  s_web.send(200, "text/plain; charset=utf-8", g_logtee.snapshot());
+}
+
 // ---------------------------------------------------------------- status JSON
 static void handle_status() {
   if (!check_auth()) return;
@@ -493,6 +499,7 @@ void web_begin(bool ap_mode) {
   s_web.on("/reset", HTTP_POST, handle_factory_reset);
   s_web.on("/update", HTTP_GET, handle_update_page);
   s_web.on("/status", HTTP_GET, handle_status);
+  s_web.on("/log", HTTP_GET, handle_log);
   s_web.on("/screenshot.bmp", HTTP_GET, handle_screenshot);
   s_web.on("/update", HTTP_POST, handle_update_done, handle_update_upload);
   s_web.onNotFound([]() {

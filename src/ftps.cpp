@@ -125,9 +125,16 @@ bool Ftps::read_line(String &line, uint32_t timeout_ms) {
       if (c != '\r' && line.length() < 600) line += c;
     }
     uint32_t el = millis() - t0;
-    if (el > timeout_ms) return false;
+    if (el > timeout_ms) { m_why = "timeout " + String(timeout_ms / 1000) + "s"; return false; }
     int r = tls_read(m_ctrl, m_rx, sizeof(m_rx), timeout_ms - el);
-    if (r <= 0) return false;
+    if (r == 0) { m_why = "connection closed by printer"; return false; }
+    if (r == -1) { m_why = "timeout " + String(timeout_ms / 1000) + "s"; return false; }
+    if (r < 0) {
+      char eb[64];
+      mbedtls_strerror(r, eb, sizeof(eb));
+      m_why = String("TLS -0x") + String(-r, HEX) + " " + eb;
+      return false;
+    }
     m_rx_len = r;
     m_rx_pos = 0;
   }
@@ -139,7 +146,12 @@ int Ftps::reply(String *text, uint32_t timeout_ms) {
   bool multi = false;
   if (text) *text = "";
   for (;;) {
-    if (!read_line(line, timeout_ms)) { m_err = "no reply from printer"; return -1; }
+    if (!read_line(line, timeout_ms)) {
+      String what = m_last.length() ? m_last.substring(0, m_last.indexOf(' ') < 0 ? m_last.length() : m_last.indexOf(' ')) : String("greeting");
+      m_err = "no reply to " + what + " (" + m_why + ")";
+      Serial.printf("[ftps] %s\n", m_err.c_str());
+      return -1;
+    }
     bool numbered = line.length() >= 3 && isdigit(line[0]) && isdigit(line[1]) && isdigit(line[2]);
     if (code < 0) {
       if (!numbered) continue;
@@ -156,7 +168,8 @@ int Ftps::reply(String *text, uint32_t timeout_ms) {
 
 int Ftps::cmd(const String &c, String *text, uint32_t timeout_ms) {
   String l = c + "\r\n";
-  if (!tls_write(m_ctrl, (const uint8_t *)l.c_str(), l.length())) { m_err = "send failed"; return -1; }
+  m_last = c;
+  if (!tls_write(m_ctrl, (const uint8_t *)l.c_str(), l.length())) { m_err = "send failed: " + c; Serial.printf("[ftps] %s\n", m_err.c_str()); return -1; }
   int r = reply(text, timeout_ms);
   if (r >= 400) m_err = c.startsWith("PASS") ? String("login refused (") + r + ")" : c + " -> " + r;
   return r;
@@ -166,6 +179,7 @@ bool Ftps::connect(const String &host, const char *user, const char *pass) {
   close();
   m_host = host;
   m_err = "";
+  m_last = "";
   int fd = tcp_connect(host, 990, 8000);
   if (fd < 0) { m_err = "cannot reach printer FTP (port 990)"; return false; }
   if (!tls_open(m_ctrl, fd, false, 15000)) { tls_close(m_ctrl, false); return false; }
@@ -214,7 +228,8 @@ bool Ftps::transfer(const String &command, uint32_t rest, DataCb cb, void *user)
   d.fd = fd;
   if (rest && cmd("REST " + String(rest)) != 350) { tls_close(d, false); return false; }
   String l = command + "\r\n";
-  if (!tls_write(m_ctrl, (const uint8_t *)l.c_str(), l.length())) { tls_close(d, false); return false; }
+  m_last = command;
+  if (!tls_write(m_ctrl, (const uint8_t *)l.c_str(), l.length())) { m_err = "send failed: " + command; tls_close(d, false); return false; }
   int r = reply(&t);
   if (r != 150 && r != 125) { m_err = command + " -> " + r; tls_close(d, false); return false; }
   if (!tls_open(d, fd, true, 15000)) { tls_close(d, false); reply(nullptr, 3000); return false; }
@@ -222,15 +237,30 @@ bool Ftps::transfer(const String &command, uint32_t rest, DataCb cb, void *user)
   static const size_t BUF = 8192;
   uint8_t *buf = (uint8_t *)heap_caps_malloc(BUF, MALLOC_CAP_SPIRAM);
   bool aborted = false, failed = !buf;
+  uint32_t t0 = millis(), total = 0;
   while (buf) {
     int n = tls_read(d, buf, BUF, 15000);
     if (n == 0) break;
-    if (n < 0) { failed = true; m_err = "download stalled"; break; }
+    if (n < 0) {
+      failed = true;
+      m_err = n == -1 ? String("download stalled") : String("download TLS error -0x") + String(-n, HEX);
+      break;
+    }
+    total += n;
     if (!cb(buf, n, user)) { aborted = true; break; }
   }
   free(buf);
   tls_close(d, !aborted && !failed);
   r = reply(nullptr, aborted ? 5000 : 15000);   // 226 when complete, 426/451 after an early close
+  Serial.printf("[ftps] %s: %u bytes in %u ms, %s, reply %d\n", command.c_str(), (unsigned)total,
+                (unsigned)(millis() - t0), aborted ? "aborted" : failed ? m_err.c_str() : "complete", r);
+  if (r < 0) {
+    // No final reply: the control connection is dead (the P1S closes it when a download is
+    // cut short) or out of step. Drop it so the caller reconnects instead of misreading replies.
+    tls_close(m_ctrl, false);
+    if (m_have_sess) { mbedtls_ssl_session_free(&m_sess); m_have_sess = false; }
+    m_rx_len = m_rx_pos = 0;
+  }
   if (aborted) return true;
   if (failed) return false;
   if (r != 226 && r != 250) { m_err = "transfer ended with " + String(r); return false; }

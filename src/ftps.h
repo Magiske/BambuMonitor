@@ -19,6 +19,7 @@ class Ftps {
   bool nlst(const String &dir, String &out);
   bool list(const String &dir, String &out);   // LIST: "ls -l" style lines with size and date
   const String &last_error() const { return m_err; }
+  bool connected() const { return m_ctrl.inited; }   // false after the printer dropped the control connection
   // TLS handshake only: returns the CN of the server certificate (Bambu printers use their serial), or ""
   static String peer_cn(const String &host, uint16_t port);
 
@@ -40,6 +41,8 @@ class Ftps {
 
   String m_host;
   String m_err;
+  String m_last;   // last command sent on the control channel (for error messages)
+  String m_why;    // why the last read_line failed: timeout / closed / TLS error
   Tls m_ctrl;
   mbedtls_ssl_session m_sess;
   bool m_have_sess = false;
