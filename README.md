@@ -5,7 +5,7 @@ Touch monitor and controller for a Bambu Lab **P1S**, running on a **Guition JC8
 Inspired by XTouch and Panda Touch. It talks to the printer over the LAN only (no cloud).
 
 ## In action
-![BambuMonitor mounted on a Bambu Lab P1S](docs/photos/p1s-mounted.jpg)
+![BambuMonitor mounted on a Bambu Lab P1S](docs/photos/bambu.jpg)
 
 BambuMonitor mounted on the front of a P1S, showing the Home page with a 3DBenchy job loaded.
 
