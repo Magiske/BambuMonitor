@@ -3,6 +3,15 @@
 Versions follow [semantic versioning](https://semver.org). The firmware version is set in
 `include/version.h` and shown on the Settings tab, the web setup page and the boot log.
 
+## [1.3.3] - 2026-12-13
+- Fix: the Home preview showed plate 1 while another plate of the same project was printing. The printer
+  reports only the project file, not the plate, so the preview now uses the most recently extracted
+  `/cache/<job>_plate_N.gcode`.
+- Printing another plate of the same project loads its preview. Before, the preview only changed when the
+  file or job name did. While a print is preparing, the preview waits for the printer's layer count so the
+  file is downloaded once.
+- Mid-size detailed files leave out the hidden inner parts from the start instead of on a second download.
+
 ## [1.3.2] - 2026-12-07
 - Fix: the Home preview said "Preview: no reply from printer" for big print files (12 MB here). The toolpath
   didn't fit in memory, so the download was cut short to retry with more simplification, and the printer

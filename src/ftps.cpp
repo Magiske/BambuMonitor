@@ -211,6 +211,14 @@ bool Ftps::size(const String &path, uint32_t &out) {
   return true;
 }
 
+bool Ftps::mdtm(const String &path, String &out) {
+  String t;
+  if (cmd("MDTM " + path, &t) != 213) return false;
+  out = t.substring(4);
+  out.trim();
+  return out.length() >= 14;
+}
+
 // ---------------------------------------------------------------- data channel
 bool Ftps::transfer(const String &command, uint32_t rest, DataCb cb, void *user) {
   String t;

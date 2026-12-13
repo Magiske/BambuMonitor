@@ -14,6 +14,8 @@ class Ftps {
   bool connect(const String &host, const char *user, const char *pass);
   void close();
   bool size(const String &path, uint32_t &out);
+  // modification time as "YYYYMMDDhhmmss" (compares as a string)
+  bool mdtm(const String &path, String &out);
   // RETR from byte offset `rest`
   bool retr(const String &path, uint32_t rest, DataCb cb, void *user);
   bool nlst(const String &dir, String &out);

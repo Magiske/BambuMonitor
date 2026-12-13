@@ -441,14 +441,29 @@ static String find_file(Ftps &f, const String &gcode_file, const String &job, ui
   // When a job starts the printer extracts the plate's G-code to /cache/<job>_plate_<N>.gcode.
   // Use that first: it is plain text, and the printer's FTP server has no REST (502), so the
   // .3mf (whose zip directory sits at the end) cannot be read without downloading all of it.
-  String plate = "1";
+  String plate;
   int pi = gf.lastIndexOf("plate_");
   if (pi >= 0) {
     int e = pi + 6;
     while (e < (int)gf.length() && isdigit((unsigned char)gf[e])) e++;
     if (e > pi + 6) plate = gf.substring(pi + 6, e);
   }
-  if (job.length()) cands[n++] = "/cache/" + job + "_plate_" + plate + ".gcode";
+  if (job.length() && plate.isEmpty()) {
+    // The printer reports only the .3mf name, not which plate it prints, and older
+    // plates of the same project stay in /cache. Take the most recently extracted one.
+    String best_path, best_time;
+    for (int k = 1; k <= 16; k++) {
+      String p = "/cache/" + job + "_plate_" + String(k) + ".gcode";
+      uint32_t sz;
+      if (!f.size(p, sz)) continue;
+      String t;
+      if (!f.mdtm(p, t)) t = "";
+      Serial.printf("[gcode] candidate %s (%u bytes, %s)\n", p.c_str(), (unsigned)sz, t.c_str());
+      if (best_path.isEmpty() || t > best_time) { best_path = p; best_time = t; size = sz; }
+    }
+    if (best_path.length()) return best_path;
+  }
+  if (job.length() && plate.length()) cands[n++] = "/cache/" + job + "_plate_" + plate + ".gcode";
   bool gf_file = (gf.endsWith(".3mf") || gf.endsWith(".gcode")) && gf.indexOf("/Metadata/") < 0 && !gf.startsWith("/data/");
   if (gf_file) {
     cands[n++] = gf.startsWith("/") ? gf : "/" + gf;
@@ -741,12 +756,13 @@ static void render(uint16_t *b, int layer, bool finished) {
 // ---------------------------------------------------------------- job loading
 // How to fit a G-code file of this size into the toolpath buffer on the first download
 // (running out of space means downloading it again, ~1 minute per 5 MB).
-// A Bambu G-code needs about 28 records per KB with everything kept, and about a third of
-// that without the hidden features. Tolerance helps little: walls are curves.
+// A Bambu G-code needs 26-45 records per KB with everything kept (more for detailed parts),
+// and 9-18 per KB without the hidden features. Tolerance helps little: walls are curves.
+// Plan for the dense case: a lean preview of a small file looks almost the same.
 static void plan_fit(uint64_t gcode_bytes) {
-  uint64_t est = gcode_bytes * 28 / 1024, room = (uint64_t)s_rec_cap * 85 / 100;
-  P.lean = est > room;
-  P.tol2 = (P.lean && est / 3 > room) ? 16 * 16 : 8 * 8;
+  uint64_t kb = gcode_bytes / 1024, room = (uint64_t)s_rec_cap * 85 / 100;
+  P.lean = kb * 48 > room;
+  P.tol2 = kb * 18 > room ? 16 * 16 : 8 * 8;
 }
 
 enum { LOAD_FAIL = 0, LOAD_OK = 1, LOAD_INCOMPLETE = -1 };
@@ -862,11 +878,14 @@ static void view_task(void *) {
     printer_snapshot(s);
     if (!s.mqtt_connected) continue;
     bool active = s.is_printing() || s.gcode_state == "FINISH" || s.gcode_state == "FAILED";
-    String key = s.gcode_file + "|" + s.job_name;
-    if (!active || key == "|") {
+    if (!active || (s.gcode_file.isEmpty() && s.job_name.isEmpty())) {
       if (shown || strcmp(s_status, "No active print")) { shown = false; set_status(true, "No active print"); }
       continue;
     }
+    // Another plate of the same project has the same file and job name; the layer count tells them apart.
+    // It arrives a little after the job starts: wait for it rather than download the file twice.
+    if (s.total_layers <= 0 && s.gcode_state == "PREPARE") continue;
+    String key = s.gcode_file + "|" + s.job_name + "|" + String(s.total_layers);
     if (key != loaded_key) {
       if (key == failed_key && (fails >= 4 || (int32_t)(millis() - next_try) < 0)) continue;
       if (key != failed_key) { fails = 0; waits = 0; }
